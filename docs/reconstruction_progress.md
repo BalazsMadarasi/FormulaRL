@@ -80,3 +80,61 @@
   against dated map control. Investigate track surface and banking once
   a source for the relevant race configuration is verified.
   [Independent Spa geometry sources](spa_independent_track_data.md)
+
+## Independent Spa reconstruction, 11 December 2026
+
+- The nested checkout began clean on `main`. The frozen manifest SHA-256
+  remains `102964db6864969d8dd88949f1676def4c2727b4d0f80466684952a3d6cd5712`.
+  The length audit verified every frozen artifact recorded in that manifest.
+  The frozen 6,957.754758 m 3D length differs from the FIA 7,004 m centreline
+  by 46.245242 m. The 1 m chord grid loses 0.019 m. Registered OSM
+  epochs agree closely and support a metric orientation, while the
+  proper similarity fit has no withheld validation advantage.
+- Acquired the SPW tile and flight indexes, six September 2024 RGB
+  views, five April 2022 RGB views, PICC road line and surface extracts,
+  four 0.5 m numerical historical DTM clips, and 44 paired DTM/DSM samples.
+  Acquired current and July 2024 OSM route versions, the national PROJ
+  grid and two FIA event documents. The verify command checks 28 local
+  source files from five manifests. The DTM downloader uses a pinned
+  archive range index and preserves the measurement CRS.
+- The diagnostic rigid Lambert 2008 alignment has 2.46 m route residual
+  RMSE and 2.58 m held-out block RMSE. The separate September corridor
+  check shows a crossing at roughly 4,971–5,018 m. April pavement and
+  PICC road edges corroborate its position. The crossing is sensitive
+  to the fit model. The candidate control line is roughly 22–26 m
+  upstream of three inferred native lap-timing seams. A well-distributed
+  event-dated control network remains unavailable.
+- Exported 13 partial September 2024 white-marking pairs over
+  approximately 859 m (12.35% of the lap). The median measured width
+  is 9.84 m and unsupported stations are explicit. July race-day
+  equivalence remains unresolved.
+- Compared all 6,958 reference stations against historical DTM.
+  A +0.954 m fit-half offset gives 0.191 m remaining-half RMSE.
+  Fitted 23 historical raster surface patches inside visually selected
+  pavement strips. Only one crossfall sign survives the stated
+  sensitivity scenarios. Simulator-ready surface coverage is zero.
+- The reproduced Hamilton peak remains 75.285 m/s². Same-lap and
+  other-driver diagnostics support a short high model-derived load
+  region. Measured imagery and historical elevation support broader
+  turn and climb without resolving instantaneous peak curvature.
+- The geospatial data specialist found the numeric DTM archive and
+  authored SPW/FIA acquisition and pixel collection. The numerical
+  geometry specialist authored registration, archived OSM comparison
+  and station-normal intersection logic. The vehicle physics specialist
+  reproduced the acceleration and analyzed timing, curvature and load
+  sensitivity. The resumed session used those results directly.
+- Final verification passed 54 pytest tests, Ruff lint, Ruff formatting
+  for 60 Python files, and Git whitespace checks. Three focused tests
+  cover signed surface slopes, adjacent raster tiles, and periodic grade
+  support. A fresh acquisition produced four byte-identical DTM clips.
+  The separate offline replay reproduced all 30 compared artifacts byte
+  for byte. The frozen manifest and all 13 files recorded in the freeze
+  and held-out artifact tables matched their SHA-256 checksums.
+- The next milestone is survey-tied registration and dated surface
+  coverage. Obtain the 15 SPW historical LAZ tiles using the subset
+  order, then inspect the return classes and flight strips. Seek July
+  2024 as-built paint and surface data and stable geolocated control
+  features before choosing a final physical model.
+  [Commands and manual acquisition](spa_independent_track_data.md) ·
+  [Geospatial results](spa_geospatial_reconstruction.md) ·
+  [Acceleration investigation](spa_acceleration_anomaly.md)

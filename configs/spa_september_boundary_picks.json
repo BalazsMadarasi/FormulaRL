@@ -1,0 +1,74 @@
+{
+  "image_epoch": "2024-09-01",
+  "source": "Service public de Wallonie orthophotography 2024, 0.25 m WMS view in EPSG:31370, CC BY 4.0",
+  "feature": "visible centre of the white track-edge marking identified from its position relative to asphalt, kerbs, runoff and branches",
+  "position_interpretation_allowance_m": 0.6,
+  "method": "Visual anchors on 0.25 m orthophoto strips. Each row is frozen station, approximate left white-line offset and approximate right white-line offset as read from the strip. Positive offsets lie to the left of travel. The frozen station and offset form a local picking coordinate system for the pixels, not a lane-width assumption.",
+  "sections": [
+    {
+      "id": "grid_straight_after_timing_seam",
+      "note": "The two white lines nearest the racing asphalt follow the grid straight. The dividing strip and separate pit-lane edge were excluded.",
+      "picks": [[5, 9.5, -4.9], [15, 9.3, -5.2], [25, 9.0, -5.4], [35, 8.9, -5.6], [45, 8.5, -5.9], [55, 8.3, -6.1], [65, 8.1, -6.4], [80, 7.7, -6.8]]
+    },
+    {
+      "id": "raidillon_approach",
+      "note": "The lower service-road paint and coloured runoff on the upper side were excluded. The right white line is the first white marking at the main asphalt edge.",
+      "picks": [[990, 5.3, -4.1], [998, 5.1, -4.2], [1006, 4.6, -4.7], [1014, 4.2, -4.9], [1022, 4.9, -4.5], [1030, 5.7, -4.0], [1038, 6.2, -3.8], [1046, 6.1, -4.0], [1054, 5.7, -4.6], [1062, 4.8, -5.3], [1070, 4.0, -6.0], [1076, 3.8, -6.3]]
+    },
+    {
+      "id": "crest_exit",
+      "note": "Main asphalt-edge white strokes selected beyond the converging runoff markings. Kerb blocks and parallel runoff paint were excluded.",
+      "picks": [[1282, 6.1, -3.4], [1290, 6.8, -2.6], [1298, 7.3, -2.2], [1306, 7.9, -1.7], [1314, 8.3, -1.2], [1320, 8.4, -0.8]]
+    },
+    {
+      "id": "approach_to_kemmel",
+      "note": "White paint closest to the main asphalt, above the red and yellow runoff. The contiguous curved edge ends before the shadowed continuing approach.",
+      "picks": [[1350, 9.0, -0.3], [1360, 8.8, -0.55], [1370, 8.6, -0.9], [1380, 8.2, -1.3], [1390, 7.8, -1.7], [1400, 7.5, -2.0], [1410, 7.0, -2.2]]
+    },
+    {
+      "id": "middle_sector_bend",
+      "note": "The separate service road and darker outer strip below the track were excluded.",
+      "picks": [[2905, 2.3, -7.3], [2915, 3.0, -6.9], [2925, 3.8, -6.1], [2935, 4.8, -5.0], [2945, 6.2, -3.4], [2955, 7.5, -2.5], [2965, 7.6, -2.5], [2975, 7.2, -2.7], [2985, 7.0, -2.9], [2995, 6.7, -3.0]]
+    },
+    {
+      "id": "fast_middle_sector",
+      "note": "The inner edge of the red-and-yellow kerb lies along the thin white mark. The outer green runoff and upper barrier were excluded.",
+      "picks": [[3730, 4.4, -4.7], [3740, 3.8, -5.7], [3750, 3.3, -6.4], [3760, 3.0, -6.9], [3770, 2.8, -7.0], [3780, 2.8, -7.1], [3790, 2.7, -7.0], [3800, 3.1, -6.5]]
+    },
+    {
+      "id": "fast_middle_sector_exit",
+      "note": "Continues the same edges beyond the earlier fragment. The innermost right marking is muted against the kerb where its upper surface catches sunlight. No line spanning the gap was exported.",
+      "picks": [[3803, 3.4, -6.4], [3813, 4.1, -5.8], [3823, 5.1, -4.9], [3833, 5.7, -4.0], [3843, 6.4, -3.2], [3853, 7.0, -2.9], [3863, 7.5, -2.2]]
+    },
+    {
+      "id": "second_fast_middle_sector_bend",
+      "note": "Both bounding marks were visible beyond the upper shadow. The outside edge of the lower kerb and the outer asphalt were excluded.",
+      "picks": [[3928, 7.4, -2.0], [3938, 7.3, -1.8], [3948, 7.2, -2.0], [3958, 7.1, -2.4], [3968, 6.4, -3.1]]
+    },
+    {
+      "id": "late_middle_sector_bend",
+      "note": "The thin inner white line and shoulder marking were followed. The outside edge of the red-and-yellow kerb was excluded.",
+      "picks": [[4670, 5.0, -5.7], [4677, 5.8, -4.8], [4684, 6.7, -3.9], [4691, 7.6, -2.8], [4698, 8.6, -1.9], [4705, 9.0, -1.1]]
+    },
+    {
+      "id": "late_middle_sector_exit",
+      "note": "The upper white stroke approaches and crosses the provisional reference. Colour from the adjoining kerb blends with the subpixel white stroke in parts.",
+      "picks": [[4930, 6.7, -3.5], [4938, 5.6, -4.8], [4946, 4.1, -6.7], [4954, 2.3, -8.3], [4962, 1.0, -9.5], [4970, 0.0, -10.2], [4978, -0.7, -10.8], [4986, -1.3, -11.3], [4994, -1.5, -11.6], [5002, -1.8, -11.8], [5010, -1.8, -11.9], [5018, -1.5, -11.7]]
+    },
+    {
+      "id": "third_sector_bend",
+      "note": "The white edge at the foot of the upper kerb and the separate white line above the lower green shoulder bound the track. The vehicle near 5495 m is between the lines.",
+      "picks": [[5410, 2.8, -6.4], [5425, 2.7, -6.5], [5440, 2.8, -6.5], [5455, 3.2, -6.4], [5470, 3.6, -5.9], [5485, 4.3, -5.3], [5500, 5.1, -4.4], [5515, 5.8, -3.7], [5530, 6.7, -3.2]]
+    },
+    {
+      "id": "late_third_sector_bend",
+      "note": "Both white edges were followed between the kerb blend on the left and the approach to the right kerb. The outer green and dark runoff bands were excluded.",
+      "picks": [[6175, 3.0, -7.5], [6180, 3.5, -7.2], [6185, 3.9, -6.8], [6190, 4.3, -6.4], [6195, 4.6, -6.0], [6200, 4.9, -5.3]]
+    },
+    {
+      "id": "grid_straight",
+      "note": "Track-edge lines selected beside the grid. The pit-lane and coloured runoff markings below the right line were excluded. This section ends before the transverse stripe.",
+      "picks": [[6850, 12.0, -2.9], [6862, 11.7, -3.1], [6874, 11.6, -3.3], [6886, 11.3, -3.6], [6898, 11.0, -3.8], [6910, 10.7, -4.1], [6922, 10.4, -4.3]]
+    }
+  ]
+}

@@ -20,9 +20,96 @@ The FIA Race Director's notes for 26–28 July say that white lines define the r
 
 Topcon describes scanned pre-milling geometry used for the earlier Raidillon and T8–T9 works with TdeuxR, Bodarwé and Dromo Circuit Design. This establishes that project-specific measurements existed for those works. The case study offers no underlying survey, measurement CRS, accuracy specification or redistribution licence. For the July 2024 surface, seek the circuit operator's as-built centreline, white lines, cross sections or a dated scan, with units, CRS, control accuracy, coverage, and written research and redistribution terms. [Topcon engineering case study](https://www.topconpositioning.com/be/fr/articles/un-rabotage-de-grande-precision-pour-le-circuit-de-spa-francorch)
 
-## Acquisition and alignment plan
+## Reproduce the local Spa analysis
 
-1. Select the track and adjacent control features around 5.94–6.00° E, 50.41–50.45° N. Intersect the AOI with the SPW imagery and LiDAR indexes. Record tile IDs, exposure dates, file hashes, the horizontal CRS and vertical datum, then obtain clipped GeoTIFFs, LAZ and vector extracts. Prefer data downloads for measurements. Map services are useful for coverage discovery and may have separate access terms. The catalogue and public service schemas loaded during this session. Live AOI queries did not resolve through the browser tool, and the local shell could not connect to the geoservice. Local tile coverage, flight dates and PICC feature contents still need verification. [SPW download instructions](https://geoportail.wallonie.be/telecharger) · [Orthophoto tile service](https://geoservices.wallonie.be/arcgis/rest/services/IMAGERIE/ORTHO_MAILLAGE_TUILAGE_2024/MapServer) · [PICC service](https://geoservices.wallonie.be/arcgis/rest/services/TOPOGRAPHIE/PICC_VDIFF/MapServer)
-2. Verify the image against the July event at the six documented white-line changes, comparing pre- and post-work imagery where available. Record regulatory paint, pavement edge, and kerb as distinct features. Mark shadows, occlusions, ambiguous rules at pit joins and unmatched acquisition epochs. Compare repeated independent picks or surveyed control features to estimate practical horizontal uncertainty.
-3. Keep the telemetry path in its source local metre frame and reproject GIS layers to a common metric CRS, preferably EPSG:3812 with DNG heights for the SPW elevation products. Establish horizontal orientation, handedness and translation using well-distributed event features that can be located independently in both frames. A timed start/finish crossing where supported constrains a transverse line, and its lateral location varies by driver. Use a metric rigid transformation first. If testing scale, report the scale and its uncertainty as a diagnostic and preserve the original reconstructed length. Assess the transform with unused control features and report residuals by region. OSM route positions and a driver's racing line generally occupy different lateral positions.
-4. Compare profile shapes at registered XY locations on the same road deck. Treat the telemetry's vertical offset as unknown until its datum and point of measurement are established. For crossfall, inspect classified returns over paved cross sections, compare opposing sides or fit local planes, and propagate alignment, point and cross-section uncertainty. Validate measurements in changed or ambiguous sections against dated survey data before adopting them for simulation. A single longitudinal trajectory supplies no cross-track grade measurement.
+Use the nested repository root. The acquisition AOI is 5.958°–5.979° E
+and 50.426°–50.448° N. Source files stay in the ignored
+`cache/independent/spa`. Derived analysis stays in `outputs/independent/spa`.
+The commands assume the prepared and frozen artifacts described in the
+[reconstruction report](reconstruction_report.md) are present. On other
+platforms use the corresponding virtual environment executable.
+
+```powershell
+$spaPython = '.\.venv\Scripts\python.exe'
+& $spaPython -m pip install -e '.[dev,geo]'
+& $spaPython -m scripts.acquire_spa_spw
+& $spaPython -m scripts.acquire_spa_osm
+& $spaPython -m scripts.acquire_spa_dtm
+& $spaPython -m scripts.acquire_spa_historical_ortho
+```
+
+The acquisition commands reuse valid manifest entries and need network
+access for missing files. The DTM downloader fetches only intersecting
+blocks from four pinned COG archive members. Preserve the current OSM
+cache when reproducing the recorded result. The public current relation
+can change. The archived Overpass query requests 29 July 2024 at 00:00 UTC.
+Official elevation pixels depend on the exact registration coordinates.
+
+```powershell
+& $spaPython -m scripts.register_reference
+& $spaPython -m scripts.register_reference --osm cache/independent/spa/osm_relation_284560_2024-07-29.osm --output outputs/independent/spa/registration_osm_2024
+& $spaPython -m scripts.sample_spa_relief
+& $spaPython -m scripts.verify_spa_sources
+```
+
+The remaining computations run offline.
+
+```powershell
+$spaDtm = Get-ChildItem cache/independent/spa -Filter 'spw_dtm_*.tif' | Sort-Object Name | ForEach-Object FullName
+$spaOrtho2022 = Get-ChildItem cache/independent/spa -Filter 'orthophoto_2022_map_*.tif' | Sort-Object Name | ForEach-Object FullName
+& $spaPython -m scripts.spa_length_audit
+& $spaPython -m scripts.inspect_spa_ortho --section 985 1095 --section 1280 1420 --section 2900 3030 --section 3680 3970 --section 4620 4730 --section 4920 5030 --section 5400 5530 --section 6150 6260 --section 6800 6935 --section 6920 7120 --offset-m 22
+& $spaPython -m scripts.inspect_spa_ortho --images $spaOrtho2022 --title 'SPW orthophoto, 18 April 2022' --section 990 1076 --section 1280 1420 --section 3725 3870 --section 4920 5030 --section 6840 6960 --output outputs/independent/spa/orthophoto_2022
+& $spaPython -m scripts.reconstruct_spa_boundaries
+& $spaPython -m scripts.audit_spa_boundary_conflict
+& $spaPython -m scripts.compare_spa_elevation --dtm $spaDtm
+& $spaPython -m scripts.compare_spa_relief_points
+& $spaPython -m scripts.estimate_spa_historical_surface
+& $spaPython -m scripts.plot_spa_coverage
+& $spaPython -m scripts.investigate_acceleration --registration-dir outputs/independent/spa/registration --relief-dir cache/independent/spa
+& $spaPython -m scripts.investigate_acceleration --registration-dir outputs/independent/spa/registration_osm_2024 --output outputs/reconstruction/acceleration_anomaly_osm_2024
+& $spaPython -m pytest -q
+& $spaPython -m ruff check .
+& $spaPython -m ruff format --check .
+```
+
+The five verified source manifests are `spw_fia_manifest.json`,
+`osm_proj_manifest.json`, `spw_dtm_manifest.json`,
+`spw_relief_manifest.json` and `spw_historical_ortho_manifest.json`.
+They retain the exact URLs, access times, file hashes and spatial
+metadata. Raw identify responses retain each sampling request. The
+[geospatial report](spa_geospatial_reconstruction.md) documents the
+acquired coverage and results.
+
+## Manual source acquisition
+
+1. Select **Téléchargement personnalisé** on the source's catalogue
+   download tab. Supply the AOI above, Lambert 2008 (EPSG:3812), and
+   LAS/LAZ for point data or GeoTIFF for height data. The portal sends the
+   subset link by email. Save the original metadata and confirm that the
+   heights are in DNG/Ostend. The tested provincial archive endpoint
+   returned a full-file response to a range request. The Mapterhorn mirror supplies the bounded
+   historical DTM clips used here. [SPW download workflow](https://geoportail.wallonie.be/telecharger) ·
+   [LAZ source](https://geoportail.wallonie.be/catalogue/ab14b035-c9b0-4c79-a2b6-36811fca96a1.html) ·
+   [DSM source](https://geoportail.wallonie.be/catalogue/5a4c28fe-d30c-493e-861e-a80ebc703b64.html) ·
+   [Original RGB/NIR imagery](https://geoportail.wallonie.be/catalogue/a12b5915-e56e-4827-8e4c-1f774934a2b1.html)
+2. The 50 m buffer of the provisionally registered lap intersects the
+   following 15 LAZ tiles in `20kmN62E76`, about 488.14 MB by index.
+   Use prefix `LIDAR_2021_2022_500m` and suffix `.laz` on each combination.
+   All 24 AOI-intersecting tile footprints are in `lidar_tile_index.json`.
+
+   | Northing index | Easting index |
+   | --- | --- |
+   | `N6250` | `E7630`, `E7635`, `E7640` |
+   | `N6255` | `E7625`, `E7630`, `E7635`, `E7640` |
+   | `N6260` | `E7630`, `E7635`, `E7640` |
+   | `N6265` | `E7630`, `E7635`, `E7640` |
+   | `N6270` | `E7630`, `E7635` |
+
+3. Request July 2024 as-built centreline, both white lines, cross sections
+   or a dated 3D scan, and surveyed timing or optical control features from
+   the circuit custodian. Ask for the measurement dates, CRS, vertical
+   reference, accuracy and permitted uses. The 2022 cloud can support
+   historical deck and crossfall work after classification and epoch checks.
+   Event-date control evidence is needed before adopting a July physical model.
+   [Circuit dossier specification](https://www.fia.com/sites/default/files/appendix_o_2024_published_11.06.2024_0.pdf#page=30)
