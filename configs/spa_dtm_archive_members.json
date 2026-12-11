@@ -1,0 +1,11 @@
+{
+  "archive": "https://data.source.coop/mapterhorn/mapterhorn/sources/bewallonie.tar",
+  "archive_etag": "\"7f1e2f2dcdf60c67967fabbfd9ab75f7-8684\"",
+  "archive_bytes": 72838912000,
+  "member_offsets": {
+    "files/RELIEF_WALLONIE_MNT_50CM_2021_2022_tile_434176_73728.tif": {"byte_offset": 61668030976, "size": 76210787},
+    "files/RELIEF_WALLONIE_MNT_50CM_2021_2022_tile_434176_81920.tif": {"byte_offset": 59794256384, "size": 78182112},
+    "files/RELIEF_WALLONIE_MNT_50CM_2021_2022_tile_442368_73728.tif": {"byte_offset": 48905822208, "size": 75280797},
+    "files/RELIEF_WALLONIE_MNT_50CM_2021_2022_tile_442368_81920.tif": {"byte_offset": 61283847168, "size": 78403988}
+  }
+}
