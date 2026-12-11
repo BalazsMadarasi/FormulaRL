@@ -517,6 +517,17 @@ The held-out laps are excluded from Task 5A. Future cross-validation
 must rebuild correspondence and weights independently within each fitting
 fold before scoring held-out observations.
 
+## Frozen Spa reference trajectory
+
+The joint periodic reconstruction uses native XYZ observations and separate
+horizontal and vertical roughness penalties. Model selection used
+leave-one-driver-out validation on VER, LEC and HAM before opening the
+NOR, PIA and RUS position files. The fitted curve is available under
+`outputs/reconstruction/final/` as a continuous spline and an approximately
+one-metre true 3D arc-length table. See the [reconstruction report](docs/reconstruction_report.md)
+for the results and reproduction commands, and the [reference-path API](docs/reference_path.md)
+for simulation queries.
+
 ## Plots
 
 | File in `outputs/` | What it shows |
