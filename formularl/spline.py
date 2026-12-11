@@ -7,7 +7,7 @@ from scipy.interpolate import CubicSpline, PPoly
 from scipy.special import roots_legendre
 
 from formularl.geometry import FloatArray
-from formularl.periodic import wrap_arc
+from formularl.periodic import BoolArray, wrap_arc
 
 TANGENT_EPS = 1e-8
 LENGTH_TOLERANCE_M = 1e-6
@@ -65,7 +65,7 @@ def periodic_spline(q: FloatArray, xyz: FloatArray, period: float) -> CubicSplin
 
 
 def _length(
-    curve: CubicSpline,
+    curve: PPoly,
     left: FloatArray,
     right: FloatArray,
     nodes: FloatArray,
@@ -78,7 +78,7 @@ def _length(
 
 @dataclass(frozen=True)
 class ArcMap:
-    curve: CubicSpline
+    curve: PPoly
     cumulative_m: FloatArray
     order: int
     differences: tuple[float, ...]
@@ -89,7 +89,7 @@ class ArcMap:
 
     def at_distance(self, distance: FloatArray) -> FloatArray:
         """Invert length inside its own spline span by monotone bisection."""
-        if np.any((distance < 0) | (distance > self.length_m)):
+        if np.any(~np.isfinite(distance) | (distance < 0) | (distance > self.length_m)):
             raise ValueError("Requested distance lies outside the fitted lap.")
         span = np.minimum(
             np.searchsorted(self.cumulative_m, distance, side="right") - 1,
@@ -113,13 +113,27 @@ class ArcMap:
             np.where(distance == self.length_m, stop, (lower + upper) / 2),
         )
 
+    def at_parameter(self, q: FloatArray) -> FloatArray:
+        """Integrate to non-wrapped parameters, including both seam endpoints."""
+        if np.any(~np.isfinite(q) | (q < self.curve.x[0]) | (q > self.curve.x[-1])):
+            raise ValueError("Requested parameter lies outside the fitted lap.")
+        spans = np.minimum(
+            np.searchsorted(self.curve.x, q, side="right") - 1, len(self.curve.x) - 2
+        )
+        nodes, weights = roots_legendre(self.order)
+        return self.cumulative_m[spans] + _length(
+            self.curve, self.curve.x[spans], q, (nodes + 1) / 2, weights / 2
+        )
+
     def uniform(self, spacing_m: float = 1.0) -> tuple[FloatArray, FloatArray]:
+        if not np.isfinite(spacing_m) or spacing_m <= 0:
+            raise ValueError("Sample spacing must be finite and positive.")
         n = max(1, round(self.length_m / spacing_m))
         distance = np.linspace(0, self.length_m, n, endpoint=False)
         return distance, self.at_distance(distance)
 
 
-def arc_map(curve: CubicSpline) -> ArcMap:
+def arc_map(curve: PPoly) -> ArcMap:
     """Integrate tangent magnitude span by span, with an order-doubling check."""
     previous = None
     differences = []
@@ -178,59 +192,149 @@ def differential_geometry(v: FloatArray, a: FloatArray) -> dict[str, FloatArray]
     }
 
 
-def project_xy(
-    curve: CubicSpline, xyz: FloatArray, expected: FloatArray, radius: float
-) -> FloatArray:
-    """Find continuous XY minima inside the periodic correspondence corridor."""
-    widths = np.diff(curve.x)
-    # Scale each polynomial to t in [0,1] for the degree-five distance derivative.
-    xy = (
-        curve.c[:, :, :2] * widths[None, :, None] ** np.arange(3, -1, -1)[:, None, None]
-    )[::-1]
-    xy = np.moveaxis(xy, 1, 0)
-    diff = xy[:, 1:] * np.arange(1, 4)[None, :, None]
-    base = np.array(
-        [
-            np.convolve(c[:, 0], d[:, 0]) + np.convolve(c[:, 1], d[:, 1])
-            for c, d in zip(xy, diff, strict=True)
-        ]
+@dataclass(frozen=True)
+class LocalProjection:
+    q: FloatArray
+    boundary: BoolArray
+    ambiguous: BoolArray
+    distance: FloatArray
+
+
+def _stationary_roots(coefficients: FloatArray) -> FloatArray:
+    """Solve the span distance derivative in batches of equal degree."""
+    roots = np.full((len(coefficients), 5), np.nan)
+    tolerance = 64 * np.finfo(float).eps * np.max(np.abs(coefficients), axis=1)
+    degree = np.max(
+        np.where(np.abs(coefficients) > tolerance[:, None], np.arange(6), 0), axis=1
     )
+    for k in range(1, 6):
+        rows = np.flatnonzero(degree == k)
+        if not rows.size:
+            continue
+        values = coefficients[rows, :k] / coefficients[rows, k, None]
+        if k == 1:
+            roots[rows, 0] = -values[:, 0]
+            continue
+        companion = np.zeros((len(rows), k, k))
+        idx = np.arange(k - 1)
+        companion[:, idx + 1, idx] = 1
+        companion[:, :, -1] = -values
+        eigenvalues = np.linalg.eigvals(companion)
+        roots[rows, :k] = np.where(
+            np.abs(eigenvalues.imag) <= 1e-8, eigenvalues.real, np.nan
+        )
+    return roots
+
+
+def project_local(
+    curve: PPoly,
+    xyz: FloatArray,
+    expected: FloatArray,
+    radius: float,
+    *,
+    axis_weights: FloatArray | None = None,
+    ambiguity_distance: float = 0.25,
+    ambiguity_separation: float = 8.0,
+) -> LocalProjection:
+    """Minimize weighted distance in an immutable corridor around each seed.
+
+    Each span uses a unit local parameter. The candidates are span bounds and
+    real roots of the quintic derivative of squared distance. Ambiguity
+    compares separated stationary minima in the corridor.
+    """
     period = curve.x[-1]
+    if curve.x[0] != 0 or not 0 < radius < period / 2:
+        raise ValueError("Projection needs a zero-based period and a local radius.")
+    if xyz.shape != (len(expected), 3) or expected.ndim != 1:
+        raise ValueError("Projection needs one XYZ point and anchor per observation.")
+    if axis_weights is None:
+        axis_weights = np.array([1.0, 1.0, 0.0])
+    weights = np.broadcast_to(axis_weights, xyz.shape)
+    if (
+        not np.isfinite(weights).all()
+        or np.any(weights < 0)
+        or np.any(weights.max(axis=1) == 0)
+    ):
+        raise ValueError("Projection weights need positive mass and finite axes.")
+    usable = np.isfinite(expected) & np.all(np.isfinite(xyz) | (weights == 0), axis=1)
+    rows = np.flatnonzero(usable)
+    result, distance = np.full(len(xyz), np.nan), np.full(len(xyz), np.nan)
+    boundary, ambiguous = np.zeros(len(xyz), dtype=bool), np.zeros(len(xyz), dtype=bool)
+    if not rows.size:
+        return LocalProjection(result, boundary, ambiguous, distance)
+
+    widths = np.diff(curve.x)
+    coefficients = np.moveaxis(
+        (curve.c * widths[None, :, None] ** np.arange(3, -1, -1)[:, None, None])[::-1],
+        1,
+        0,
+    )
     starts = np.r_[curve.x[:-1] - period, curve.x[:-1], curve.x[:-1] + period]
     ends = np.r_[curve.x[1:] - period, curve.x[1:], curve.x[1:] + period]
-    result = np.full(len(xyz), np.nan)
-    for row, (point, anchor) in enumerate(zip(xyz[:, :2], expected, strict=True)):
-        if not np.isfinite(anchor) or not np.isfinite(point).all():
-            continue
-        low, high = anchor - radius, anchor + radius
-        first, last = (
-            np.searchsorted(ends, low, side="right"),
-            np.searchsorted(starts, high),
+    anchor = wrap_arc(expected[rows], period)
+    first = np.searchsorted(ends, anchor - radius, side="right")
+    stop = np.searchsorted(starts, anchor + radius)
+    counts = stop - first
+    groups = np.repeat(np.arange(len(rows)), counts)
+    spans = (
+        first[groups]
+        + np.arange(len(groups))
+        - np.repeat(np.cumsum(counts) - counts, counts)
+    )
+    span_width = widths[spans % len(widths)]
+    local = coefficients[spans % len(widths)].copy()
+    point_weights = weights[rows[groups]]
+    local[:, 0] -= np.where(point_weights > 0, xyz[rows[groups]], 0)
+    local *= np.sqrt(point_weights[:, None, :])
+    derivative = np.zeros((len(groups), 6))
+    for power in range(1, 4):
+        derivative[:, power - 1 : power + 3] += power * np.einsum(
+            "nkd,nd->nk", local, local[:, power]
         )
-        best = np.inf
-        for span in range(first, last):
-            i = span % len(widths)
-            lo = max(0.0, (low - starts[span]) / widths[i])
-            hi = min(1.0, (high - starts[span]) / widths[i])
-            derivative = base[i].copy()
-            derivative[:3] -= diff[i] @ point
-            roots = np.polynomial.polynomial.polyroots(derivative)
-            interior = roots.real[
-                (np.abs(roots.imag) < 1e-8) & (roots.real > lo) & (roots.real < hi)
-            ]
-            candidates = np.r_[lo, interior, hi]
-            offsets = np.polynomial.polynomial.polyval(
-                candidates, (xy[i] - np.r_[point[None], np.zeros((3, 2))])
-            ).T
-            distances = np.sum(offsets**2, axis=1)
-            winner = distances.argmin()
-            if distances[winner] < best:
-                best = distances[winner]
-                result[row] = starts[span] + candidates[winner] * widths[i]
-    return result
+    lo = np.maximum(0, (anchor[groups] - radius - starts[spans]) / span_width)
+    hi = np.minimum(1, (anchor[groups] + radius - starts[spans]) / span_width)
+    roots = _stationary_roots(derivative)
+    roots[(roots < lo[:, None] - 1e-10) | (roots > hi[:, None] + 1e-10)] = np.nan
+    roots = np.clip(roots, lo[:, None], hi[:, None])
+    candidates = np.column_stack((lo, roots, hi))
+    powers = candidates[:, :, None] ** np.arange(4)
+    offsets = np.einsum("ntk,nkd->ntd", powers, local)
+    norms = np.linalg.norm(offsets, axis=-1)
+    norms[~np.isfinite(candidates)] = np.inf
+    params = starts[spans, None] + span_width[:, None] * candidates
+    local_winner = norms.argmin(axis=1)
+    idx = np.arange(len(spans))
+    min_norms = norms[idx, local_winner]
+    order = np.lexsort((min_norms, groups))
+    best = order[np.r_[True, np.diff(groups[order]) != 0]]
+    q = params[best, local_winner[best]]
+    result[rows] = expected[rows] + (q - anchor)
+    distance[rows] = min_norms[best]
+    boundary[rows] = np.abs(q - anchor) >= radius - 1e-7
+
+    slopes = np.einsum(
+        "ntk,nk->nt",
+        roots[:, :, None] ** np.arange(5),
+        derivative[:, 1:] * np.arange(1, 6),
+    )
+    alternate = np.any(
+        (slopes >= 0)
+        & (norms[:, 1:-1] <= distance[rows[groups], None] + ambiguity_distance)
+        & (np.abs(params[:, 1:-1] - q[groups, None]) > ambiguity_separation),
+        axis=1,
+    )
+    np.logical_or.at(ambiguous, rows[groups], alternate)
+    return LocalProjection(result, boundary, ambiguous, distance)
 
 
-def coordinate_extrema(curve: CubicSpline) -> tuple[FloatArray, FloatArray, FloatArray]:
+def project_xy(
+    curve: PPoly, xyz: FloatArray, expected: FloatArray, radius: float
+) -> FloatArray:
+    """Return continuous XY minima for the original baseline interface."""
+    return project_local(curve, xyz, expected, radius).q
+
+
+def coordinate_extrema(curve: PPoly) -> tuple[FloatArray, FloatArray, FloatArray]:
     """Return exact axis extrema and maximum excess outside each knot interval box."""
     low, high, excess = np.empty(3), np.empty(3), np.zeros(3)
     for axis in range(3):
