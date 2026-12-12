@@ -12,7 +12,7 @@ dependencies = ["fastf1>=3.9,<4", "numpy", "pandas", "matplotlib", "scipy"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
-geo = ["pyproj", "rasterio>=1.4", "requests", "shapely>=2"]
+geo = ["laspy[lazrs]>=2.7,<3", "pyproj", "rasterio>=1.4", "requests", "shapely>=2"]
 
 [tool.setuptools]
 packages = ["formularl"]
