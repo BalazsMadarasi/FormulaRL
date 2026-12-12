@@ -1,0 +1,18 @@
+algorithm = "ppo"
+circuit = "circle"
+vehicle_profile = "calibrated"
+timesteps = 4096
+seed = 1171
+device = "cpu"
+gamma = 0.999
+eval_every = 2048
+checkpoint_every = 2048
+time_limit_s = 45.0
+output_dir = "outputs/training/ppo-smoke"
+
+[ppo]
+n_steps = 512
+batch_size = 128
+n_epochs = 5
+gae_lambda = 0.98
+policy_std = 0.2

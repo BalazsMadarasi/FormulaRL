@@ -1,0 +1,229 @@
+"""Typed configuration and Gymnasium environment construction for RL runs."""
+
+import tomllib
+from dataclasses import dataclass
+from math import isfinite
+from pathlib import Path
+from sysconfig import get_path
+from typing import Any, Literal
+
+from formularl.analytical_track import AnalyticalTrack
+from formularl.driving_env import CONTROL_DT_S, FormulaDrivingEnv
+from formularl.vehicle_forces import VehicleParameters
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILE_FILES = {
+    "calibrated": "formula_vehicle_calibrated_spa.toml",
+    "nominal": "formula_vehicle.toml",
+}
+
+
+@dataclass(frozen=True)
+class PPOConfig:
+    n_steps: int = 512
+    batch_size: int = 128
+    n_epochs: int = 5
+    gae_lambda: float = 0.98
+    clip_range: float = 0.2
+    ent_coef: float = 0.0
+    policy_std: float = 0.2
+
+
+@dataclass(frozen=True)
+class SACConfig:
+    buffer_size: int = 100_000
+    learning_starts: int = 500
+    batch_size: int = 128
+    train_freq: int = 4
+    gradient_steps: int = 1
+    tau: float = 0.005
+    ent_coef: float | str = "auto_0.1"
+    save_replay_buffer: bool = True
+
+
+@dataclass(frozen=True)
+class TrainingConfig:
+    algorithm: Literal["ppo", "sac"] = "ppo"
+    circuit: Literal["circle", "representative"] = "circle"
+    vehicle_profile: Literal["calibrated", "nominal"] = "calibrated"
+    timesteps: int = 4_096
+    seed: int = 1171
+    evaluation_seeds: tuple[int, ...] = (2101, 2102, 2103)
+    holdout_seeds: tuple[int, ...] = (3101, 3102, 3103, 3104, 3105)
+    device: Literal["cpu", "cuda", "auto"] = "cpu"
+    n_envs: int = 1
+    vec_env: Literal["dummy", "subproc"] = "dummy"
+    network_arch: tuple[int, ...] = (64, 64)
+    learning_rate: float = 0.0003
+    gamma: float = 0.999
+    eval_every: int = 2_048
+    checkpoint_every: int = 2_048
+    time_limit_s: float = 45.0
+    output_dir: str = "outputs/training/ppo-smoke"
+    normalize_observations: bool = False
+    normalize_rewards: bool = False
+    randomize_starts: bool = True
+    evaluation_randomize: bool = True
+    reward_mode: Literal["legacy"] = "legacy"
+    torch_threads: int = 1
+    deterministic: bool = False
+    sentry: bool = False
+    ppo: PPOConfig = PPOConfig()
+    sac: SACConfig = SACConfig()
+
+    def __post_init__(self) -> None:
+        choices = (
+            (self.algorithm, ("ppo", "sac"), "algorithm"),
+            (self.circuit, ("circle", "representative"), "circuit"),
+            (self.vehicle_profile, PROFILE_FILES, "vehicle_profile"),
+            (self.device, ("cpu", "cuda", "auto"), "device"),
+            (self.vec_env, ("dummy", "subproc"), "vec_env"),
+            (self.reward_mode, ("legacy",), "reward_mode"),
+        )
+        for value, allowed, name in choices:
+            if value not in allowed:
+                raise ValueError(f"{name} must be one of {tuple(allowed)}")
+        for value in (
+            self.timesteps,
+            self.n_envs,
+            self.torch_threads,
+            *self.network_arch,
+        ):
+            if type(value) is not int or value < 1:
+                raise ValueError(
+                    "Timesteps, environment count, threads and widths must be positive integers."
+                )
+        if (
+            not self.network_arch
+            or not isinstance(self.output_dir, str)
+            or not self.output_dir.strip()
+        ):
+            raise ValueError(
+                "Provide at least one hidden layer and an output directory."
+            )
+        for value in (self.eval_every, self.checkpoint_every):
+            if type(value) is not int or value < 0:
+                raise ValueError(
+                    "Evaluation and checkpoint frequencies must be nonnegative integers."
+                )
+        for value in (
+            self.normalize_observations,
+            self.normalize_rewards,
+            self.randomize_starts,
+            self.evaluation_randomize,
+            self.deterministic,
+            self.sentry,
+            self.sac.save_replay_buffer,
+        ):
+            if type(value) is not bool:
+                raise ValueError("Training switches must be booleans.")
+        if not isfinite(self.time_limit_s) or self.time_limit_s < CONTROL_DT_S:
+            raise ValueError(
+                "The episode time limit must allow at least one control step."
+            )
+        if (
+            not 0 < self.gamma <= 1
+            or not isfinite(self.learning_rate)
+            or self.learning_rate <= 0
+        ):
+            raise ValueError("Use gamma in (0, 1] and a finite positive learning rate.")
+        if not self.evaluation_seeds or not self.holdout_seeds:
+            raise ValueError("Provide development evaluation and holdout seeds.")
+        seeds = (self.seed, *self.evaluation_seeds, *self.holdout_seeds)
+        if any(type(seed) is not int or not 0 <= seed < 2**32 for seed in seeds):
+            raise ValueError("Seeds must be unsigned 32-bit integers.")
+        if self.seed + self.n_envs > 2**32:
+            raise ValueError("The training worker seed range exceeds 32 bits.")
+        if len(set(seeds)) != len(seeds) or any(
+            self.seed <= seed < self.seed + self.n_envs for seed in seeds[1:]
+        ):
+            raise ValueError(
+                "Training workers, development evaluation and holdout require distinct seeds."
+            )
+        if self.algorithm == "ppo":
+            ppo = self.ppo
+            if (
+                any(
+                    type(value) is not int
+                    for value in (ppo.n_steps, ppo.batch_size, ppo.n_epochs)
+                )
+                or ppo.n_steps < 1
+                or ppo.batch_size < 2
+                or ppo.n_epochs < 1
+                or (ppo.n_steps * self.n_envs) % ppo.batch_size
+                or not 0 <= ppo.gae_lambda <= 1
+                or not 0 < ppo.clip_range < 1
+                or not isfinite(ppo.ent_coef)
+                or ppo.ent_coef < 0
+                or not 0 < ppo.policy_std <= 1
+            ):
+                raise ValueError(
+                    "Invalid PPO settings. A batch must divide the flattened rollout."
+                )
+        else:
+            sac = self.sac
+            sizes = (
+                sac.buffer_size,
+                sac.batch_size,
+                sac.train_freq,
+                sac.gradient_steps,
+            )
+            if (
+                any(type(value) is not int or value < 1 for value in sizes)
+                or type(sac.learning_starts) is not int
+                or sac.learning_starts < 0
+                or sac.buffer_size < max(sac.batch_size, self.n_envs)
+                or not 0 < sac.tau <= 1
+            ):
+                raise ValueError(
+                    "Invalid SAC buffer, update or target-network settings."
+                )
+            if sac.ent_coef != "auto":
+                value = sac.ent_coef
+                automatic = isinstance(value, str) and value.startswith("auto_")
+                entropy = float(value.removeprefix("auto_")) if automatic else value
+                if (
+                    not isinstance(entropy, (int, float))
+                    or not isfinite(entropy)
+                    or entropy < 0
+                    or (automatic and entropy == 0)
+                ):
+                    raise ValueError(
+                        "SAC ent_coef must be nonnegative, 'auto', or 'auto_<positive value>'."
+                    )
+
+
+def config_from_dict(values: dict[str, Any]) -> TrainingConfig:
+    settings = dict(values)
+    for key in ("network_arch", "evaluation_seeds", "holdout_seeds"):
+        if key in settings:
+            settings[key] = tuple(settings[key])
+    for key, section in (("ppo", PPOConfig), ("sac", SACConfig)):
+        if key in settings:
+            settings[key] = section(**settings[key])
+    return TrainingConfig(**settings)
+
+
+def load_config(path: Path | str) -> TrainingConfig:
+    with Path(path).open("rb") as stream:
+        return config_from_dict(tomllib.load(stream))
+
+
+def profile_path(profile: str) -> Path:
+    filename = PROFILE_FILES[profile]
+    checkout = ROOT / "configs" / filename
+    installed = Path(get_path("data")) / "share" / "formularl" / "configs" / filename
+    return checkout if checkout.is_file() else installed
+
+
+def make_driving_env(config: TrainingConfig) -> FormulaDrivingEnv:
+    track = (
+        AnalyticalTrack.circle()
+        if config.circuit == "circle"
+        else AnalyticalTrack.circuit()
+    )
+    return FormulaDrivingEnv(
+        track,
+        VehicleParameters.load(profile_path(config.vehicle_profile)),
+        time_limit_s=config.time_limit_s,
+    )

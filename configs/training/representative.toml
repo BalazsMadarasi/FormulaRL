@@ -1,0 +1,20 @@
+algorithm = "ppo"
+circuit = "representative"
+vehicle_profile = "calibrated"
+timesteps = 49152
+seed = 1171
+device = "cpu"
+network_arch = [64, 64]
+learning_rate = 0.0003
+gamma = 0.999
+eval_every = 4096
+checkpoint_every = 16384
+time_limit_s = 90.0
+output_dir = "outputs/training/ppo-representative"
+
+[ppo]
+n_steps = 512
+batch_size = 128
+n_epochs = 5
+gae_lambda = 0.98
+policy_std = 0.2
