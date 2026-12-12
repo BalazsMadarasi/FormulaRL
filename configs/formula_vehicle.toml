@@ -1,0 +1,39 @@
+# Generic 2024 Formula 1-inspired vehicle. See docs/vehicle_parameters.md
+# for units, physical interpretation, provenance and sensitivity ranges.
+
+mass_kg = 810.0
+wheelbase_m = 3.60
+static_front_fraction = 0.46
+cg_height_m = 0.30
+yaw_inertia_kg_m2 = 1000.0
+max_wheel_power_w = 700000.0
+max_drive_force_n = 13000.0
+max_brake_force_n = 30000.0
+front_brake_fraction = 0.58
+rolling_resistance_coefficient = 0.015
+max_steering_angle_rad = 0.35
+max_steering_rate_rad_s = 1.5
+
+[aero_closed]
+drag_area_m2 = 1.40
+downforce_area_m2 = 4.50
+front_fraction = 0.46
+
+[aero_open]
+drag_area_m2 = 1.10
+downforce_area_m2 = 3.80
+front_fraction = 0.49
+
+[front_tyre]
+cornering_stiffness_n_per_rad = 120000.0
+friction_coefficient = 1.70
+reference_load_n = 3654.0
+load_sensitivity = 0.10
+longitudinal_grip_ratio = 1.0
+
+[rear_tyre]
+cornering_stiffness_n_per_rad = 145000.0
+friction_coefficient = 1.70
+reference_load_n = 4289.0
+load_sensitivity = 0.10
+longitudinal_grip_ratio = 1.0
