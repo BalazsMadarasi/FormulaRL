@@ -50,6 +50,18 @@ Use `--offline` to run against an already populated FastF1 cache.
 
 ## Optional RL environment
 
+Milestone 5 adds local PPO and SAC training, checkpoint resumption and seeded
+evaluation on the analytical circuits. From the repository root, use the
+existing virtual environment to run a smoke experiment.
+
+```powershell
+& .\.venv\Scripts\python.exe -m scripts.train_agent --config configs/training/ppo_smoke.toml --output-dir outputs/training/my-ppo-smoke
+& .\.venv\Scripts\python.exe -m scripts.evaluate_agent --checkpoint outputs/training/my-ppo-smoke/checkpoints/final-000000004096 --split holdout --output-dir outputs/training/evaluation/my-ppo-smoke
+```
+
+See the [training report](docs/training_report.md) for measured results,
+configuration, resumption, TensorBoard, Sentry and Kaggle instructions.
+
 The Windows setup uses Python 3.12.2, PyTorch 2.15.0 with CUDA 13.2, Stable
 Baselines3 2.9.2, Gymnasium 1.4.0, and TensorBoard 2.22.0. PyTorch's CUDA 13.2
 wheel supports Ampere, including the RTX 3050 Ti Laptop GPU. NVIDIA driver
