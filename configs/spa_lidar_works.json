@@ -1,0 +1,28 @@
+{
+  "method": "Broad screening windows read by matching the acquired FIA schematic turn order and position to the provisionally registered station map. Brackets include approaches and exits and can overstate the actual works. They are not surveyed work limits. A window with start > end crosses the lap seam.",
+  "sources": {
+    "2022_operator": "https://www.spa-francorchamps.be/en/news/258_2022-a-season-turned-to-the-future-both-on-and-off-the-track",
+    "2024_operator": "https://www.spa-francorchamps.be/en/news/445_the-circuit-de-spa-francorchamps-begins-resurfacing-almost-half-of-its-track-in-three-sections",
+    "2024_fia_event_map": "cache/independent/spa/fia_2024_circuit_map_v2.pdf",
+    "2024_fia_event_notes": "cache/independent/spa/fia_2024_race_director_notes.pdf"
+  },
+  "windows": {
+    "winter_2022_surface_or_deck_context": [
+      [415, 1360, "After La Source through Eau Rouge and Raidillon"],
+      [2890, 3490, "Brussels through Speakers Corner"]
+    ],
+    "june_2024_resurfacing_context": [
+      [6060, 1120, "Blanchimont through Eau Rouge, Turns 17 to 2"],
+      [1210, 3130, "Kemmel through Brussels, Turns 4 to 8"],
+      [4820, 5290, "Campus through Paul Frere, Turns 14 to 15"]
+    ],
+    "fia_2024_changed_white_line_or_kerb_context": [
+      [275, 445, "Turn 1 paint"],
+      [960, 1250, "Turns 2 to 3 kerbs and drainage"],
+      [2500, 2710, "Turn 7 paint"],
+      [3200, 3480, "Turn 9 paint, kerb and drainage"],
+      [4500, 4800, "Turn 13 paint"],
+      [4820, 5290, "Turns 14 to 15 paint"]
+    ]
+  }
+}

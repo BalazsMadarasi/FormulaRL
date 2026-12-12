@@ -1,0 +1,76 @@
+{
+  "image_epoch": "2024-09-01",
+  "position_interpretation_allowance_m": 0.6,
+  "review": {
+    "offset_m": 19,
+    "sections_m": [[85, 210], [280, 410], [420, 575], [645, 795], [805, 950], [1410, 1560], [1700, 1850], [1980, 2130], [2210, 2360], [2520, 2670], [3120, 3270], [3320, 3470], [4040, 4190], [4260, 4410], [5050, 5200], [5550, 5700], [5750, 5900], [6280, 6430], [6500, 6650]],
+    "selection": "Reviewed both sides at 0.25 m in unwrapped RGB. Selected continuous narrow white strokes along the main racing asphalt. Used the asphalt, shoulder and runoff context to exclude service roads and barriers. Left gaps at branch merges, crossings, heavy shadow and unresolved paint/kerb blends."
+  },
+  "sections": [
+    {
+      "id": "extension_grid_after_gantry",
+      "note": "Inner strokes on both sides of the grid asphalt. The gantry shadow and the outer pit-side markings lie outside the picks.",
+      "picks": [[132, 6.5, -8.3], [145, 6.1, -8.7], [160, 5.85, -9.0], [175, 5.55, -9.3], [190, 5.1, -9.55], [208, 4.7, -10.0]]
+    },
+    {
+      "id": "extension_la_source_approach",
+      "note": "Clear strokes before the approach fans out across the hairpin.",
+      "picks": [[282, 2.9, -11.8], [294, 2.9, -11.85], [306, 3.2, -11.65], [318, 3.8, -11.0], [326, 4.6, -10.1], [334, 6.8, -8.4]]
+    },
+    {
+      "id": "extension_endurance_grid",
+      "note": "Lower white edge immediately adjoining the racing asphalt. Barrier, pit-lane and red shoulder markings are separate.",
+      "picks": [[667, 6.35, -3.48], [680, 6.4, -3.2], [692, 6.9, -2.95], [704, 7.0, -2.75], [716, 6.85, -2.85], [728, 6.55, -3.18], [740, 6.0, -3.45], [752, 5.65, -3.8], [765, 5.4, -4.22]]
+    },
+    {
+      "id": "extension_endurance_straight",
+      "note": "Strokes between the grass or paved shoulder on the left and the endurance pit separation on the right.",
+      "picks": [[832, 4.5, -5.15], [845, 4.4, -5.25], [858, 4.3, -5.45], [872, 4.25, -5.5], [886, 4.2, -5.55], [899, 4.3, -5.5], [914, 4.5, -5.35], [927, 4.65, -5.3], [940, 4.85, -4.85], [948, 5.0, -4.6]]
+    },
+    {
+      "id": "extension_kemmel_west",
+      "note": "Bright, thin lines on each side of the main surface, separated from adjoining barriers by grass.",
+      "picks": [[1702, 5.0, -5.35], [1720, 5.0, -5.35], [1740, 5.0, -5.4], [1760, 5.0, -5.4], [1780, 5.0, -5.4], [1800, 5.0, -5.4], [1820, 5.05, -5.45], [1840, 5.0, -5.45], [1848, 5.0, -5.5]]
+    },
+    {
+      "id": "extension_kemmel_east",
+      "note": "Both lines are separated by grass from the adjacent infrastructure.",
+      "picks": [[1982, 4.75, -5.95], [2000, 4.65, -6.0], [2020, 4.6, -6.05], [2040, 4.5, -6.15], [2060, 4.4, -6.2], [2080, 4.35, -6.3], [2100, 4.25, -6.4], [2128, 4.2, -6.5]]
+    },
+    {
+      "id": "extension_combes_approach",
+      "note": "Stops before the left marking blends into the red-and-yellow kerb.",
+      "picks": [[2212, 3.85, -6.8], [2224, 3.85, -6.7], [2236, 3.9, -6.65], [2248, 3.9, -6.65], [2254, 3.9, -6.75]]
+    },
+    {
+      "id": "extension_bruxelles_approach",
+      "note": "Paired strokes on the main asphalt after the merge, where the green shoulder separates the right line from the outer road.",
+      "picks": [[3410, 6.45, -3.75], [3420, 6.35, -3.9], [3430, 6.3, -4.0], [3440, 6.25, -4.25], [3448, 6.2, -4.25]]
+    },
+    {
+      "id": "extension_fagnes_approach",
+      "note": "Follows the white edges in advance of the shadows at the bend. The lower branch beyond the main racing edge was excluded.",
+      "picks": [[4310, 3.95, -5.9], [4320, 3.65, -6.15], [4330, 3.25, -6.3], [4340, 2.95, -6.8]]
+    },
+    {
+      "id": "extension_paul_frere_exit",
+      "note": "The white stroke after the left kerb and the separate right stroke beside the grass were used.",
+      "picks": [[5655, 6.0, -4.0], [5665, 5.95, -4.1], [5675, 5.95, -4.15], [5685, 5.9, -4.25], [5695, 5.9, -4.3], [5698, 5.9, -4.5]]
+    },
+    {
+      "id": "extension_back_straight",
+      "note": "The upper grass edge and the inner edge of the green painted shoulder bound the track above the paved runoff.",
+      "picks": [[5752, 5.55, -4.7], [5765, 5.15, -4.9], [5780, 4.9, -5.35], [5800, 4.6, -5.8], [5820, 4.3, -5.95], [5840, 4.25, -5.85], [5860, 4.6, -5.6], [5880, 4.9, -5.4], [5898, 4.8, -5.35]]
+    },
+    {
+      "id": "extension_blanchimont_exit",
+      "note": "White line at the green shoulder on the right and the grass on the left. The visible paving change remains inside the same markings.",
+      "picks": [[6290, 7.75, -2.5], [6305, 7.7, -2.55], [6320, 7.6, -2.65], [6335, 7.4, -2.85], [6350, 7.35, -3.0], [6365, 7.35, -3.0], [6380, 7.5, -2.9], [6395, 7.7, -2.7], [6405, 7.9, -2.45]]
+    },
+    {
+      "id": "extension_chicane_braking_straight",
+      "note": "White lines against grass ending before the left coloured runoff and kerb.",
+      "picks": [[6508, 7.2, -4.35], [6523, 6.5, -5.35], [6538, 5.75, -6.35], [6553, 5.05, -7.1], [6568, 4.4, -7.9], [6583, 3.9, -8.4], [6598, 3.3, -8.95], [6605, 3.05, -9.1]]
+    }
+  ]
+}
