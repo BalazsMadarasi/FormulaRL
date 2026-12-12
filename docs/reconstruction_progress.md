@@ -138,3 +138,50 @@
   [Commands and manual acquisition](spa_independent_track_data.md) ·
   [Geospatial results](spa_geospatial_reconstruction.md) ·
   [Acceleration investigation](spa_acceleration_anomaly.md)
+
+## Classified LiDAR reconstruction, 12 December 2026
+
+- The nested checkout was clean at the start. The existing virtual
+  environment passed 54 tests, Ruff lint and Ruff formatting. The SPW
+  subset ZIP and its extracted LAZ files are present locally.
+- Tasks 9A–9F are in progress. The ingestion workstream verifies the
+  provider archive, decodes tile metadata and builds a bounded corridor
+  cache. The surface workstream consumes the reviewed candidates and
+  fits historical local geometry. The validation workstream is checking
+  the two imagery epochs, disputed horizontal corridor and works records.
+- Five April 2022 RGB views were rendered in station–lateral coordinates.
+  The first extraction uses conservative interior strips across Eau
+  Rouge, Raidillon, a middle-sector switchback, the disputed corridor
+  and the control straight. The strip anchors and exclusions are
+  recorded in `configs/spa_lidar_pavement_strips.json`. The masks extend
+  the earlier raster patch investigation. The April image and February–
+  March point measurements retain separate acquisition dates.
+- The first real inventory verified the archive members, decoded
+  159,930,234 returns from 24 LAZ tiles, and cached 17,952,617 returns
+  in the 15 circuit-corridor tiles. The first pavement run reviewed
+  1,124.96 m across five strips and retained 62,904 SPW class-2 returns.
+  An additional 126,786 screened class-0 observations are available
+  for classification sensitivity. The baseline uses class 2.
+- The frozen manifest and all 13 freeze and held-out hashes match.
+  The five independent source manifests still verify all 28 files.
+  Final artifacts are in `outputs/independent/spa/lidar/`.
+- Tasks 9A–9F are complete for the available evidence. Historical LiDAR
+  supports 1,100 stations, with 1,081.96 m between adjacent measurements
+  sharing lateral support. Crossfall sign survives the tested
+  perturbations at 1,068 stations. There are 730 supported LiDAR
+  heights at the provisional telemetry lateral position.
+- September white-marking coverage increased by 1,144.96 m to
+  2,003.93 m. The existing rigid registration and frozen path were
+  retained. New historical measurements corroborate a pavement-to-
+  shoulder transition in the disputed bend and add vertical and
+  cross-section evidence near the acceleration peak. The July
+  instantaneous racing line and acceleration remain unresolved.
+- The conditional transfer screen finds 160 m for assumption review.
+  July 2024 validated three-dimensional surface coverage is 0 m.
+  The historical cross-section query reports its source dates and
+  explicit validity. An integrated July Spa simulator needs approved
+  geometry, gap and boundary assumptions or event-date data.
+- The full suite passed 58 tests, Ruff lint, Ruff formatting and Git
+  whitespace checks. Replays matched 38 generated artifacts byte
+  for byte. Raw and derived bulk files remain gitignored.
+  [LiDAR results, geometry contract and offline commands](spa_lidar_reconstruction.md)
