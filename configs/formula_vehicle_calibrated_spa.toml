@@ -1,0 +1,45 @@
+# FormulaRL dry Spa vehicle calibration, candidate power_shared_drag.
+# See docs/vehicle_calibration_report.md for priors and conditional uncertainty.
+# Dataset manifest SHA-256 cee6d58e2858241ffdeafbc9a6f82170ab59851746364d81253d5927ea95d72f.
+# SI units. Parameters are effective values for the reduced vehicle model.
+# Dry Spa telemetry comparison used 1.14 kg/m^3 air density.
+# Conditional P05-P95 block-refit spread under the modeled force laws.
+# Wheel power 600.0 to 634.7 kW.
+# Common drag scale 0.9347 to 1.0460.
+
+mass_kg = 810.0
+wheelbase_m = 3.6
+static_front_fraction = 0.46
+cg_height_m = 0.3
+yaw_inertia_kg_m2 = 1000.0
+max_wheel_power_w = 600000.0
+max_drive_force_n = 13000.0
+max_brake_force_n = 30000.0
+front_brake_fraction = 0.58
+rolling_resistance_coefficient = 0.015
+max_steering_angle_rad = 0.35
+max_steering_rate_rad_s = 1.5
+
+[aero_closed]
+drag_area_m2 = 1.3401243059090502
+downforce_area_m2 = 4.5
+front_fraction = 0.46
+
+[aero_open]
+drag_area_m2 = 1.0529548117856824
+downforce_area_m2 = 3.8
+front_fraction = 0.49
+
+[front_tyre]
+cornering_stiffness_n_per_rad = 120000.0
+friction_coefficient = 1.7
+reference_load_n = 3654.0
+load_sensitivity = 0.1
+longitudinal_grip_ratio = 1.0
+
+[rear_tyre]
+cornering_stiffness_n_per_rad = 145000.0
+friction_coefficient = 1.7
+reference_load_n = 4289.0
+load_sensitivity = 0.1
+longitudinal_grip_ratio = 1.0
