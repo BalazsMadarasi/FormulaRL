@@ -48,6 +48,144 @@ Use `--offline` to run against an already populated FastF1 cache.
 .\.venv\Scripts\python.exe .\scripts\prepare_dataset.py --offline
 ```
 
+## Optional RL environment
+
+The Windows setup uses Python 3.12.2, PyTorch 2.15.0 with CUDA 13.2, Stable
+Baselines3 2.9.2, Gymnasium 1.4.0, and TensorBoard 2.22.0. PyTorch's CUDA 13.2
+wheel supports Ampere, including the RTX 3050 Ti Laptop GPU. NVIDIA driver
+621.47 supports this wheel. The wheel provides the CUDA runtime, so the existing
+driver is sufficient. [PyTorch installation](https://docs.pytorch.org/get-started/)
+· [PyTorch release and CUDA builds](https://pytorch.org/blog/pytorch-2-15-release-blog/)
+· [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)
+
+The `rl` extra includes the project's `env` extra and adds Stable Baselines3
+and TensorBoard. Stable Baselines3 supplies the PyTorch dependency and supports
+Gymnasium 1.4.0. Choose the PyTorch build before installing the extra.
+[Stable Baselines3 installation](https://stable-baselines3.readthedocs.io/en/v2.9.2/guide/install.html)
+· [Stable Baselines3 changelog](https://stable-baselines3.readthedocs.io/en/v2.9.2/misc/changelog.html)
+· [Gymnasium release notes](https://gymnasium.farama.org/main/gymnasium_release_notes/)
+· [TensorBoard 2.22.0](https://pypi.org/project/tensorboard/2.22.0/)
+
+### Windows PowerShell
+
+From the repository root, reuse `.venv`. For a fresh setup, first run
+`py -3.12 -m venv .venv`. The `dev` and `geo` extras support the full test suite.
+
+```powershell
+$python = ".\.venv\Scripts\python.exe"
+nvidia-smi
+& $python -m pip install "torch==2.15.0+cu132" --index-url https://download.pytorch.org/whl/cu132
+& $python -m pip install ".[dev,geo,rl]" "stable-baselines3==2.9.2" "gymnasium==1.4.0" "tensorboard==2.22.0"
+& $python -m pip check
+& $python -m pytest
+& $python -m ruff check .
+& $python -m ruff format --check .
+```
+
+### Kaggle
+
+Select a GPU accelerator and open the repository root in the notebook. Use
+`!nvidia-smi` and check the notebook's Python and PyTorch versions with
+`import sys, torch; print(sys.version, torch.__version__, torch.version.cuda)`.
+Keep Kaggle's preinstalled PyTorch if it meets the SB3 requirement (`>=2.8,<3`)
+and passes the CUDA check below. If a replacement is needed, choose an official
+Linux wheel for the GPU and driver assigned to the session. For exact PyTorch
+parity on a compatible session, use
+`%pip install "torch==2.15.0+cu132" --index-url https://download.pytorch.org/whl/cu132`.
+[Kaggle Python images](https://github.com/Kaggle/docker-python)
+
+```python
+%pip install ".[rl]" "stable-baselines3==2.9.2" "gymnasium==1.4.0" "tensorboard==2.22.0"
+```
+
+Restart the notebook kernel after installing. Run the verification and
+benchmark snippets in notebook cells. On Windows, paste each snippet into a
+PowerShell single-quoted here-string and pipe it to `& $python -`.
+
+### Verify CUDA and the driving environment
+
+```python
+import gymnasium
+import stable_baselines3
+import tensorboard
+import torch
+from gymnasium.utils.env_checker import check_env as check_gym_env
+from stable_baselines3.common.env_checker import check_env as check_sb3_env
+from torch.utils.tensorboard import SummaryWriter
+
+from formularl.driving_env import FormulaDrivingEnv
+
+print(f"PyTorch {torch.__version__}, CUDA runtime {torch.version.cuda}")
+print(
+    f"SB3 {stable_baselines3.__version__}, Gymnasium {gymnasium.__version__}, "
+    f"TensorBoard {tensorboard.__version__}"
+)
+print(f"CUDA available: {torch.cuda.is_available()}")
+assert torch.cuda.is_available()
+print(torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))
+values = torch.arange(5, device="cuda", dtype=torch.float32)
+assert values.square().sum().item() == 30
+print("CUDA tensor computation passed.")
+print(f"PyTorch TensorBoard integration: {SummaryWriter.__name__}")
+
+env = FormulaDrivingEnv()
+try:
+    check_gym_env(env, skip_render_check=True)
+    check_sb3_env(env)
+finally:
+    env.close()
+print("FormulaDrivingEnv passed the Gymnasium and SB3 checkers.")
+```
+
+### CPU and CUDA tensor benchmark
+
+This benchmarks float32 matrix multiplication with resident inputs and
+preallocated output. Each device gets five warmup operations, then three timed
+batches of 20 operations. CUDA synchronizes at both timing boundaries. The
+median milliseconds per operation exclude data transfers and measure tensor
+compute only. RL training throughput also depends on environment stepping,
+rollout collection, and policy updates.
+
+```python
+from statistics import median
+from time import perf_counter
+
+import torch
+
+assert torch.cuda.is_available()
+torch.set_num_threads(8)
+torch.set_float32_matmul_precision("highest")
+torch.manual_seed(0)
+left = torch.randn(2048, 2048, dtype=torch.float32)
+right = torch.randn_like(left)
+
+
+def matmul_ms(device):
+    a, b = left.to(device), right.to(device)
+    out = torch.empty_like(a)
+    for _ in range(5):
+        torch.mm(a, b, out=out)
+
+    samples = []
+    for _ in range(3):
+        if device == "cuda":
+            torch.cuda.synchronize()
+        start = perf_counter()
+        for _ in range(20):
+            torch.mm(a, b, out=out)
+        if device == "cuda":
+            torch.cuda.synchronize()
+        samples.append((perf_counter() - start) * 1000 / 20)
+    return median(samples)
+
+
+cpu_ms = matmul_ms("cpu")
+cuda_ms = matmul_ms("cuda")
+print(f"CPU ({torch.get_num_threads()} threads): {cpu_ms:.3f} ms/op")
+print(f"CUDA ({torch.cuda.get_device_name(0)}): {cuda_ms:.3f} ms/op")
+print(f"CPU/CUDA: {cpu_ms / cuda_ms:.2f}x")
+```
+
 ## Raw telemetry
 
 The script chooses the shortest recorded lap time after excluding deleted,

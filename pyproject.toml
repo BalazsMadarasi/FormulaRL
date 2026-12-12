@@ -14,6 +14,7 @@ dependencies = ["fastf1>=3.9,<4", "numpy", "pandas", "matplotlib", "scipy"]
 dev = ["pytest", "ruff"]
 geo = ["laspy[lazrs]>=2.7,<3", "pyproj", "rasterio>=1.4", "requests", "shapely>=2"]
 env = ["gymnasium>=1.2,<2"]
+rl = ["formula-rl[env]", "stable-baselines3>=2.9.2,<3", "tensorboard>=2.22,<3"]
 
 [tool.setuptools]
 packages = ["formularl"]
