@@ -1,0 +1,27 @@
+protocol = "spa-milestone7-reserved-v1"
+time_limit_s = 300.0
+
+[[scenario]]
+name = "perturbed-seam-1"
+seed = 728101
+options = { start_station_m = 0.0, randomize = true }
+
+[[scenario]]
+name = "perturbed-seam-2"
+seed = 728102
+options = { start_station_m = 0.0, randomize = true }
+
+[[scenario]]
+name = "random-station-1"
+seed = 728103
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "random-station-2"
+seed = 728104
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "random-station-3"
+seed = 728105
+options = { randomize = true, randomize_station = true }

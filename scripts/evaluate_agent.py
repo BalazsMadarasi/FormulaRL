@@ -3,14 +3,16 @@
 import argparse
 from dataclasses import replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
 import torch
 
 from formularl.training_config import config_from_dict, load_config
-from formularl.training_eval import BASELINES, evaluate_policy
+from formularl.training_eval import BASELINES, evaluate_policy, load_evaluation_protocol
 from formularl.training_observability import operational_monitor
+from scripts.benchmark_driving_env import peak_working_set_mib
 
 
 def main() -> None:
@@ -20,17 +22,27 @@ def main() -> None:
     source.add_argument("--config", type=Path, help="TOML scenario for a baseline")
     parser.add_argument("--baseline", choices=BASELINES)
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
-    parser.add_argument(
-        "--split", choices=("development", "holdout"), default="holdout"
-    )
+    parser.add_argument("--split", choices=("development", "holdout"))
     parser.add_argument("--seeds", type=int, nargs="+", help="Override the seed split")
     parser.add_argument("--randomize", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--scenarios", type=Path, help="TOML evaluation protocol")
+    parser.add_argument("--scenario", nargs="+", help="Named subset of the protocol")
+    parser.add_argument(
+        "--time-limit", type=float, help="Override episode horizon in seconds"
+    )
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
     if args.config is not None and args.baseline is None:
         parser.error("--config requires --baseline.")
+    if args.scenarios is not None and any(
+        option is not None for option in (args.split, args.seeds, args.randomize)
+    ):
+        parser.error("--scenarios replaces --split, --seeds and --randomize.")
+    if args.scenario is not None and args.scenarios is None:
+        parser.error("--scenario requires --scenarios.")
 
-    provenance = {"split": "custom" if args.seeds is not None else args.split}
+    split = args.split or "holdout"
+    provenance = {"split": "custom" if args.seeds is not None else split}
     if args.checkpoint is not None:
         from formularl.training import read_checkpoint
 
@@ -40,16 +52,40 @@ def main() -> None:
             checkpoint=str(args.checkpoint.resolve()),
             checkpoint_timesteps=manifest["timesteps"],
             checkpoint_optimization_updates=manifest["optimization_updates"],
+            model_sha256=sha256(
+                (args.checkpoint / "model.zip").read_bytes()
+            ).hexdigest(),
         )
     else:
         config = load_config(args.config)
         provenance["config"] = str(args.config.resolve())
-    config = replace(config, device=args.device)
+    scenarios = None
+    requested_horizon = args.time_limit
     seeds = args.seeds
-    if seeds is None:
-        seeds = (
-            config.holdout_seeds if args.split == "holdout" else config.evaluation_seeds
+    if args.scenarios is not None:
+        protocol, horizon, scenarios = load_evaluation_protocol(args.scenarios)
+        if args.scenario is not None:
+            missing = set(args.scenario) - {scenario.name for scenario in scenarios}
+            if missing:
+                parser.error(f"Unknown scenario(s): {', '.join(sorted(missing))}")
+            scenarios = tuple(case for case in scenarios if case.name in args.scenario)
+        if requested_horizon is None:
+            requested_horizon = horizon
+        provenance.update(
+            split=protocol,
+            protocol_file=str(args.scenarios.resolve()),
+            protocol_sha256=sha256(args.scenarios.read_bytes()).hexdigest(),
+            protocol_time_limit_s=horizon,
         )
+    elif seeds is None:
+        seeds = config.holdout_seeds if split == "holdout" else config.evaluation_seeds
+    config = replace(
+        config,
+        device=args.device,
+        time_limit_s=config.time_limit_s
+        if requested_horizon is None
+        else requested_horizon,
+    )
     output = args.output_dir
     if output is None:
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -69,6 +105,19 @@ def main() -> None:
                         args.checkpoint, device=args.device
                     )
                 provenance["checkpoint_load_device"] = str(model.device)
+                if normalization is not None:
+                    provenance.update(
+                        normalization_sha256=sha256(
+                            (args.checkpoint / "normalization.pkl").read_bytes()
+                        ).hexdigest(),
+                        normalization_training=normalization.training,
+                        normalization_rewards=normalization.norm_reward,
+                        normalization_observation_count=float(
+                            normalization.obs_rms.count
+                        )
+                        if normalization.norm_obs
+                        else None,
+                    )
             with monitor.operation("evaluation"):
                 result = evaluate_policy(
                     config,
@@ -77,6 +126,7 @@ def main() -> None:
                     baseline=args.baseline,
                     seeds=seeds,
                     randomize=args.randomize,
+                    scenarios=scenarios,
                     output_dir=output,
                     artifact_metadata=provenance,
                 )
@@ -85,12 +135,17 @@ def main() -> None:
                 normalization.close()
 
     summary = result["summary"]
-    print(
-        f"{result['policy']} on {result['circuit']}: "
-        f"{summary['completions']}/{summary['episodes']} completed, "
-        f"median progress {summary['median_progress_fraction']:.1%}, "
-        f"mean return {summary['mean_return']:.2f}"
-    )
+    if summary is not None:
+        print(
+            f"{result['policy']} on {result['circuit']}: "
+            f"{summary['completions']}/{summary['episodes']} laps completed, "
+            f"median progress {summary['median_progress_fraction']:.1%}, "
+            f"mean return {summary['mean_return']:.2f}"
+        )
+    if (sections := result["section_summary"]) is not None:
+        print(f"{sections['completions']}/{sections['episodes']} sections completed")
+    if (peak := peak_working_set_mib()) is not None:
+        print(f"Peak evaluator working set {peak:.1f} MiB")
     print(output / "evaluation.json")
 
 

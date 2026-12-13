@@ -3,7 +3,7 @@
 from math import atan2, cos, hypot, isclose, isfinite, sin
 from pathlib import Path
 from sysconfig import get_path
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
 import gymnasium as gym
 import numpy as np
@@ -38,6 +38,8 @@ SPA_CURVATURE_LOOKAHEAD_M = (180.0, 260.0)
 SPA_SURFACE_LOOKAHEAD_M = (0.0, 30.0, 90.0, 180.0)
 ANALYTICAL_OBSERVATION_SCHEMA = "analytical-v1"
 SPA_OBSERVATION_SCHEMA = "spa-v1"
+RewardMode = Literal["legacy", "progress-v1"]
+REWARD_MODES: tuple[RewardMode, ...] = ("legacy", "progress-v1")
 AIR_DENSITY_KG_M3 = 1.14
 OBSERVATION_FIELDS = (
     "forward_speed",
@@ -126,7 +128,10 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         physics_dt_s: float = PHYSICS_DT_S,
         start_station_m: float = 0.0,
         section_length_m: float | None = None,
+        reward_mode: RewardMode = "legacy",
     ) -> None:
+        if reward_mode not in REWARD_MODES:
+            raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
         self.track = track if track is not None else AnalyticalTrack.circuit()
         self._surface_track = (
             self.track if isinstance(self.track, SurfaceTrack) else None
@@ -154,6 +159,7 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         self.time_limit_s = float(time_limit_s)
         self.time_cost_m_per_s = float(time_cost_m_per_s)
         self.failure_penalty_m = float(failure_penalty_m)
+        self.reward_mode = reward_mode
         ratio = CONTROL_DT_S / physics_dt_s if physics_dt_s > 0 else float("inf")
         if (
             not isfinite(ratio)
@@ -351,8 +357,15 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         return info
 
     def _reward_components(
-        self, progress: float, elapsed: float, failed: bool
+        self, progress: float, elapsed: float, failed: bool, completed: bool
     ) -> dict[str, float]:
+        if self.reward_mode == "progress-v1":
+            return {
+                "progress": 0.1 * progress,
+                "time": -0.5 * elapsed,
+                "failure": -5.0 if failed else 0.0,
+                "completion": 5.0 if completed else 0.0,
+            }
         components = {
             "progress": progress,
             "time": -self.time_cost_m_per_s * elapsed,
@@ -570,6 +583,7 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             self._progress_m - start_progress,
             elapsed,
             terminated and finish_time is None,
+            finish_time is not None,
         )
         info = self._info()
         info.update(

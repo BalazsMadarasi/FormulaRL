@@ -101,6 +101,37 @@ def test_backward_reward_and_timeout_are_separate_from_driving_failure():
         )
 
 
+def test_progress_reward_changes_only_reward_at_task_boundaries():
+    cases = (
+        ({"section_length_m": 0.1}, 0.05, 0.0, "section_complete", 0.0, 5.0),
+        ({"speed_mps": 8.05}, 0.05, -1.0, "physics_domain", -5.0, 0.0),
+        ({"heading_error_rad": pi}, 0.05, 0.0, "time_limit", 0.0, 0.0),
+    )
+    for options, limit, pedal, outcome, failure, completion in cases:
+        action = np.array([0.0, pedal], dtype=np.float32)
+        with FormulaDrivingEnv(time_limit_s=limit) as legacy:
+            legacy.reset(options=options)
+            original, _, original_terminal, original_truncated, original_info = (
+                legacy.step(action)
+            )
+        with FormulaDrivingEnv(time_limit_s=limit, reward_mode="progress-v1") as env:
+            env.reset(options=options)
+            obs, reward, terminated, truncated, info = env.step(action)
+        np.testing.assert_array_equal(obs, original)
+        assert (terminated, truncated) == (original_terminal, original_truncated)
+        assert info["outcome"] == original_info["outcome"] == outcome
+        components = info["reward_components"]
+        assert components == pytest.approx(
+            {
+                "progress": 0.1 * info["progress_m"],
+                "time": -0.5 * info["step_elapsed_s"],
+                "failure": failure,
+                "completion": completion,
+            }
+        )
+        assert reward == pytest.approx(sum(components.values()))
+
+
 def test_unexpected_integrator_failure_stays_visible(monkeypatch):
     env = FormulaDrivingEnv()
     env.reset()

@@ -2,9 +2,11 @@
 
 import csv
 import json
+import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from math import sqrt
+from dataclasses import dataclass, field
+from math import isfinite, sqrt
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -26,6 +28,59 @@ Action = NDArray[np.float32]
 Policy = Callable[[Observation, dict[str, Any]], Action]
 LOW_SPEED_STATUSES = frozenset({"unsupported_low_speed", "stopped", "stationary"})
 BASELINES = ("random", "controller", "untrained")
+
+
+@dataclass(frozen=True)
+class EvaluationScenario:
+    name: str
+    seed: int
+    options: dict[str, float | bool] = field(default_factory=dict)
+
+
+def load_evaluation_protocol(
+    path: Path,
+) -> tuple[str, float, tuple[EvaluationScenario, ...]]:
+    """Load named, explicitly configured public Gymnasium resets."""
+    with path.open("rb") as stream:
+        contents = tomllib.load(stream)
+    if set(contents) != {"protocol", "time_limit_s", "scenario"}:
+        raise ValueError("Provide a protocol, time_limit_s and scenario tables.")
+    name = contents["protocol"]
+    horizon = contents["time_limit_s"]
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("The protocol name must be a nonempty string.")
+    if type(horizon) not in (int, float) or not isfinite(horizon) or horizon <= 0:
+        raise ValueError("The protocol time limit must be finite and positive.")
+    scenarios = tuple(EvaluationScenario(**entry) for entry in contents["scenario"])
+    _validate_scenarios(scenarios)
+    _validate_seeds(tuple(scenario.seed for scenario in scenarios))
+    return name, float(horizon), scenarios
+
+
+def _validate_seeds(seeds: Sequence[int]) -> None:
+    if (
+        not seeds
+        or not all(type(seed) is int and 0 <= seed < 2**32 for seed in seeds)
+        or len(set(seeds)) != len(seeds)
+    ):
+        raise ValueError("Provide unique evaluation seeds in [0, 2**32).")
+
+
+def _validate_scenarios(scenarios: Sequence[EvaluationScenario]) -> None:
+    names = [scenario.name for scenario in scenarios]
+    if (
+        not names
+        or not all(isinstance(name, str) and name.strip() for name in names)
+        or len(set(names)) != len(names)
+    ):
+        raise ValueError("Provide unique, nonempty scenario names.")
+    for scenario in scenarios:
+        for key, value in scenario.options.items():
+            if key in {"randomize", "randomize_station"}:
+                if type(value) is not bool:
+                    raise ValueError(f"{key} must be a boolean in {scenario.name}.")
+            elif type(value) not in (int, float) or not isfinite(value):
+                raise ValueError(f"{key} must be a finite number in {scenario.name}.")
 
 
 def _write_csv(path: Path, rows: Iterable[dict[str, Any]]) -> None:
@@ -86,6 +141,7 @@ def _trajectory_row(
         "longitudinal_action": None if action is None else float(action[1]),
         "lateral_m": info["lateral_m"],
         "heading_error_rad": info["heading_error_rad"],
+        "curvature_inv_m": info["curvature_inv_m"],
         "left_clearance_m": info["left_clearance_m"],
         "right_clearance_m": info["right_clearance_m"],
         "throttle": info.get("throttle"),
@@ -104,7 +160,7 @@ def _trajectory_row(
         "reward": reward,
         **{
             f"reward_{name}": info.get("reward_components", {}).get(name, 0.0)
-            for name in ("progress", "time", "failure")
+            for name in ("progress", "time", "failure", "completion")
         },
     }
     if "surface" in info:
@@ -131,24 +187,21 @@ def _trajectory_row(
 def _episode(
     env: FormulaDrivingEnv,
     policy: Policy,
-    seed: int,
-    randomize: bool,
+    scenario: EvaluationScenario,
     export: Path | None,
     gamma: float,
-    *,
-    randomize_station: bool = False,
 ) -> dict[str, Any]:
     # Keep random-policy actions independent of the sampled initial driving state.
+    seed = scenario.seed
     action_seed = int(np.random.SeedSequence([seed, 1]).generate_state(1)[0])
     env.action_space.seed(action_seed)
-    observation, info = env.reset(
-        seed=seed,
-        options={"randomize": randomize, "randomize_station": randomize_station},
-    )
+    observation, info = env.reset(seed=seed, options=scenario.options)
     initial = _trajectory_row(info)
     trajectory = [initial] if export is not None else None
     steps = substeps = attempts = projection_invalid_steps = 0
-    total_reward = discounted_return = lateral_squared = 0.0
+    total_reward = discounted_return = lateral_squared = heading_squared = 0.0
+    steering_sum = throttle_sum = brake_sum = 0.0
+    throttling_steps = braking_steps = saturated_steering_steps = 0
     discount = 1.0
     initial_speed = initial["speed_mps"]
     prev_speed = min_speed = max_speed = initial_speed
@@ -177,6 +230,13 @@ def _episode(
         min_speed = min(min_speed, speed)
         max_speed = max(max_speed, speed)
         lateral_squared += info["lateral_m"] ** 2
+        heading_squared += info["heading_error_rad"] ** 2
+        steering_sum += float(action[0])
+        throttle_sum += info["throttle"]
+        brake_sum += info["brake"]
+        throttling_steps += info["throttle"] > 0
+        braking_steps += info["brake"] > 0
+        saturated_steering_steps += int(abs(action[0]) >= 0.999)
         max_lateral = max(max_lateral, abs(info["lateral_m"]))
         max_heading = max(max_heading, abs(info["heading_error_rad"]))
         min_clearance = min(min_clearance, info["min_boundary_clearance_m"])
@@ -192,12 +252,19 @@ def _episode(
 
     outcome = info["outcome"]
     completed = outcome == "lap_complete" and info["lap_count"] == 1
+    section = "section_length_m" in scenario.options
     if trajectory is not None and export is not None:
         _write_csv(export, trajectory)
     elapsed = info["elapsed_s"]
     return {
+        "scenario": scenario.name,
         "seed": seed,
         "action_seed": action_seed,
+        "reset_options": scenario.options,
+        "start_station_m": initial["station_m"],
+        "end_station_m": info["station_m"],
+        "episode_distance_m": info["episode_distance_m"],
+        "episode_kind": "section" if section else "full_lap",
         "initial_speed_mps": initial_speed,
         "initial_lateral_m": initial["lateral_m"],
         "initial_heading_error_rad": initial["heading_error_rad"],
@@ -206,6 +273,7 @@ def _episode(
         "truncated": truncated,
         "completed": completed,
         "lap_time_s": info["lap_time_s"] if completed else None,
+        "section_time_s": info["section_time_s"],
         "elapsed_s": elapsed,
         "steps": steps,
         "physics_substeps": substeps,
@@ -215,6 +283,7 @@ def _episode(
         "projection_invalid_steps": projection_invalid_steps,
         "progress_m": info["progress_m"],
         "progress_fraction": info["progress_m"] / env.unwrapped.track.length_m,
+        "goal_progress_fraction": info["progress_m"] / info["episode_distance_m"],
         "return": total_reward,
         "discounted_return": discounted_return,
         "reward_components": dict(reward_components),
@@ -222,6 +291,7 @@ def _episode(
         "max_speed_mps": max_speed,
         "average_speed_mps": speed_integral / elapsed if elapsed else initial_speed,
         "rms_lateral_m": sqrt(lateral_squared / steps),
+        "rms_heading_error_rad": sqrt(heading_squared / steps),
         "max_abs_lateral_m": max_lateral,
         "max_abs_heading_error_rad": max_heading,
         "min_boundary_clearance_m": min_clearance,
@@ -230,6 +300,12 @@ def _episode(
         "min_front_normal_n": min_front if np.isfinite(min_front) else None,
         "min_rear_normal_n": min_rear if np.isfinite(min_rear) else None,
         "max_pitch_residual_n": peak_pitch,
+        "mean_steering_action": steering_sum / steps,
+        "steering_saturation_fraction": saturated_steering_steps / steps,
+        "mean_throttle": throttle_sum / steps,
+        "mean_brake": brake_sum / steps,
+        "throttle_step_fraction": throttling_steps / steps,
+        "brake_step_fraction": braking_steps / steps,
         "trajectory_csv": None if export is None else export.name,
     }
 
@@ -315,6 +391,7 @@ def evaluate_policy(
     baseline: str | None = None,
     seeds: Sequence[int] | None = None,
     randomize: bool | None = None,
+    scenarios: Sequence[EvaluationScenario] | None = None,
     output_dir: Path | None = None,
     artifact_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -323,14 +400,28 @@ def evaluate_policy(
         raise ValueError(f"Unknown evaluation baseline: {baseline!r}.")
     if (model is None) == (baseline is None):
         raise ValueError("Provide a trained model or exactly one baseline.")
-    seeds = tuple(config.evaluation_seeds if seeds is None else seeds)
-    if (
-        not seeds
-        or not all(type(seed) is int and 0 <= seed < 2**32 for seed in seeds)
-        or len(set(seeds)) != len(seeds)
-    ):
-        raise ValueError("Provide unique evaluation seeds in [0, 2**32).")
-    randomize = config.evaluation_randomize if randomize is None else randomize
+    if scenarios is None:
+        seeds = tuple(config.evaluation_seeds if seeds is None else seeds)
+        randomize = config.evaluation_randomize if randomize is None else randomize
+        scenarios = tuple(
+            EvaluationScenario(
+                f"seed-{seed}",
+                seed,
+                {
+                    "randomize": randomize,
+                    "randomize_station": randomize and config.randomize_start_station,
+                },
+            )
+            for seed in seeds
+        )
+    else:
+        if seeds is not None or randomize is not None:
+            raise ValueError(
+                "Choose named scenarios or seed and randomization overrides."
+            )
+        _validate_scenarios(scenarios)
+        seeds = tuple(scenario.seed for scenario in scenarios)
+    _validate_seeds(seeds)
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         if any(output_dir.iterdir()):
@@ -382,34 +473,56 @@ def evaluate_policy(
             _episode(
                 env,
                 action,
-                seed,
-                randomize,
-                None if output_dir is None else output_dir / f"seed_{seed}.csv",
+                scenario,
+                None
+                if output_dir is None
+                else output_dir / f"seed_{scenario.seed}.csv",
                 config.gamma,
-                randomize_station=randomize and config.randomize_start_station,
             )
-            for seed in seeds
+            for scenario in scenarios
         ]
         if output_dir is not None:
             _write_csv(output_dir / "track.csv", _track_rows(base.track))
+        laps = [
+            episode for episode in episodes if episode["episode_kind"] == "full_lap"
+        ]
+        sections = [
+            episode for episode in episodes if episode["episode_kind"] == "section"
+        ]
+        section_counts = Counter(episode["outcome"] for episode in sections)
         result = {
             "policy": baseline or config.algorithm,
             "algorithm": config.algorithm if model is not None else None,
             "circuit": config.circuit,
             "circuit_length_m": base.track.length_m,
             "observation_schema": env.observation_schema,
+            "geometry_sha256": getattr(base.track, "geometry_sha256", None),
             "vehicle_profile": config.vehicle_profile,
             "time_limit_s": config.time_limit_s,
             "reward_mode": config.reward_mode,
             "gamma": config.gamma,
-            "randomize_starts": randomize,
+            "randomize_starts": any(
+                scenario.options.get("randomize", False) for scenario in scenarios
+            ),
+            "action_source": baseline or "deterministic_policy",
             "observation_normalization": bool(
                 model is not None
                 and normalization is not None
                 and normalization.norm_obs
             ),
             "seeds": list(seeds),
-            "summary": _summary(episodes),
+            "summary": _summary(laps) if laps else None,
+            "section_summary": {
+                "episodes": len(sections),
+                "completions": section_counts["section_complete"],
+                "completion_rate": section_counts["section_complete"] / len(sections),
+                "outcome_counts": dict(section_counts),
+                "median_goal_progress_fraction": median(
+                    episode["goal_progress_fraction"] for episode in sections
+                ),
+            }
+            if sections
+            else None,
             "episodes": episodes,
             "elapsed_wall_s": perf_counter() - start,
         }

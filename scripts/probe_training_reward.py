@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from collections import defaultdict
 from collections.abc import Callable
 from math import fsum, pi
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from formularl.analytical_track import AnalyticalTrack
+from formularl.analytical_track import AnalyticalTrack, DrivingTrack
 from formularl.driving_env import CONTROL_DT_S, FormulaDrivingEnv
 from formularl.track_controller import TrackController
 
@@ -29,9 +30,7 @@ def episode(
 ) -> dict[str, Any]:
     _, info = env.reset(seed=SEED, options=reset_options)
     rewards = []
-    components: dict[str, list[float]] = {
-        name: [] for name in ("progress", "time", "failure")
-    }
+    components: dict[str, list[float]] = defaultdict(list)
     peak_progress_m = 0.0
     while True:
         _, reward, terminated, truncated, info = env.step(action(info))
@@ -41,7 +40,7 @@ def episode(
         peak_progress_m = max(peak_progress_m, info["progress_m"])
         if terminated or truncated:
             break
-    return {
+    result = {
         "reset_options": reset_options,
         "time_limit_s": env.time_limit_s,
         "outcome": info["outcome"],
@@ -62,9 +61,12 @@ def episode(
             for gamma in GAMMAS
         },
     }
+    if info["section_time_s"] is not None:
+        result["section_time_s"] = info["section_time_s"]
+    return result
 
 
-def projection_probe(track: AnalyticalTrack) -> dict[str, Any]:
+def projection_probe(track: DrivingTrack) -> dict[str, Any]:
     # This is a geometric test on prescribed poses, independent of the vehicle.
     previous = -1.0
     deltas = []
