@@ -1,0 +1,397 @@
+"""Export local road, DTM and recorded replay assets for the Spa browser viewer."""
+
+import argparse
+import csv
+import itertools
+import json
+from hashlib import sha256
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+from formularl.spa_track import BOUNDARY_SOURCES, DEFAULT_SPA_GEOMETRY, SpaTrack
+
+OUTPUT = Path("viewer/public/data")
+DEFAULT_REPLAY = DEFAULT_SPA_GEOMETRY.parent / "validation/default.csv"
+DTM = Path("cache/independent/spa")
+HISTORICAL = Path("outputs/independent/spa/lidar/surface/geometry.csv")
+DTM_OFFSET_M = 0.954  # Historical DNG minus telemetry-local comparison fit.
+DTM_STEP_M = 5.0
+TILE_CELLS = 64
+REPLAY_COLUMNS = [
+    "time_s",
+    "elapsed_s",
+    "station_m",
+    "progress_m",
+    "x_m",
+    "y_m",
+    "z_m",
+    "heading_rad",
+    "body_forward_x",
+    "body_forward_y",
+    "body_forward_z",
+    "surface_normal_x",
+    "surface_normal_y",
+    "surface_normal_z",
+    "normal_x",
+    "normal_y",
+    "normal_z",
+    "speed_mps",
+    "speed_xyz_mps",
+    "steering_rad",
+    "throttle",
+    "brake",
+    "front_utilization",
+    "rear_utilization",
+    "front_normal_n",
+    "rear_normal_n",
+    "min_front_normal_n",
+    "min_rear_normal_n",
+    "left_clearance_m",
+    "right_clearance_m",
+    "outcome",
+    "terminated",
+    "truncated",
+    "physics_status",
+    "projection_status",
+    "projection_valid",
+]
+
+
+def viewer_axes(xyz: np.ndarray) -> np.ndarray:
+    """Proper rotation from simulator XYZ to Three.js (X, Z-up, -Y)."""
+    return xyz[..., [0, 2, 1]] * (1, 1, -1)
+
+
+def rotation(track: SpaTrack) -> tuple[np.ndarray, np.ndarray]:
+    transform = track.manifest["geographic_transform"]
+    angle = transform["rotation_rad"]
+    cos, sin = np.cos(angle), np.sin(angle)
+    matrix = transform["scale"] * np.array([[cos, -sin], [sin, cos]])
+    if transform["reflected"]:
+        matrix[:, 1] *= -1
+    return matrix, np.array(transform["translation_m"])
+
+
+def stations_for_road(geometry: Path, track: SpaTrack) -> np.ndarray:
+    with geometry.with_suffix(".stations.csv").open(
+        newline="", encoding="utf-8"
+    ) as file:
+        rows = list(csv.DictReader(file))
+    xy = np.array([[float(row[k]) for k in ("x_m", "y_m")] for row in rows])
+    grid = np.array(
+        [[float(row[k]) for k in ("easting_m", "northing_m")] for row in rows]
+    )
+    matrix, translation = rotation(track)
+    np.testing.assert_allclose(xy @ matrix.T + translation, grid, atol=1e-6, rtol=0)
+    boundaries = [0.0]
+    for before, after in itertools.pairwise(rows):
+        fields = (
+            "boundary_source",
+            "registration_conflict",
+            "historical_crossfall_source",
+        )
+        if any(before[field] != after[field] for field in fields):
+            boundaries.append(float(after["simulation_station_m"]))
+    if HISTORICAL.is_file():
+        with HISTORICAL.open(newline="", encoding="utf-8") as file:
+            history = np.array([float(row["arc_3d_m"]) for row in csv.DictReader(file)])
+        for before, after in itertools.pairwise(history):
+            if after - before > 1.1:
+                boundaries.extend(track.simulation_station(s) for s in (before, after))
+        if len(history):
+            boundaries.extend(
+                track.simulation_station(s) for s in (history[0], history[-1])
+            )
+    regular = np.linspace(0, track.length_m, int(np.ceil(track.length_m / 1.5)) + 1)
+    stations = np.unique(np.r_[regular, boundaries])
+    stations = stations[stations < track.length_m - 0.001]
+    stations = np.r_[stations[np.r_[True, np.diff(stations) > 0.001]], track.length_m]
+    return stations
+
+
+def road_assets(
+    output: Path, geometry: Path, tracks: tuple[SpaTrack, SpaTrack], origin: np.ndarray
+):
+    flat, banked = tracks
+    stations = stations_for_road(geometry, banked)
+    center = np.array([flat.surface(s).position for s in stations])
+    history = np.array([])
+    if HISTORICAL.is_file():
+        with HISTORICAL.open(newline="", encoding="utf-8") as file:
+            history = np.array([float(row["arc_3d_m"]) for row in csv.DictReader(file)])
+    records = []
+    for s0, s1 in itertools.pairwise(stations):
+        station = (s0 + s1) / 2
+        evidence = banked.evidence(station)
+        ref = banked.reference_station(station)
+        i = np.searchsorted(history, ref)
+        supported = 0 < i < len(history) and history[i] - history[i - 1] <= 1.1
+        records.append(
+            (
+                BOUNDARY_SOURCES.index(evidence.boundary_source),
+                evidence.boundary_conflict,
+                supported,
+            )
+        )
+    np.asarray(records, dtype="u1").tofile(output / "evidence.bin")
+
+    for track, name in zip(tracks, ("road.bin", "road-banked.bin")):
+        rows = []
+        for station in stations:
+            frame = track.frame(station)
+            left, right = frame.left_limit_m, frame.right_limit_m
+            offsets = (
+                left,
+                left - 0.08,
+                left - 0.24,
+                0,
+                right + 0.24,
+                right + 0.08,
+                right,
+            )
+            row = []
+            for offset in offsets:
+                surface = track.surface(station, offset)
+                row.append(
+                    np.r_[
+                        viewer_axes(np.array(surface.position) - origin),
+                        viewer_axes(np.array(surface.normal)),
+                    ]
+                )
+            rows.append(row)
+        data = np.asarray(rows, dtype="<f4")
+        np.testing.assert_array_equal(data[0], data[-1])
+        segment = data[1:, 0, :3] - data[:-1, 0, :3]
+        across = data[:-1, 1, :3] - data[:-1, 0, :3]
+        if np.any(np.cross(across, segment)[:, 1] <= 0) or np.any(data[..., 4] <= 0):
+            raise ValueError("Road segment winding or upward normal is invalid.")
+        data.tofile(output / name)
+    return stations, center
+
+
+def terrain_assets(
+    output: Path,
+    track: SpaTrack,
+    center: np.ndarray,
+    stations: np.ndarray,
+    origin: np.ndarray,
+    dtm_dir: Path,
+) -> dict:
+    from affine import Affine
+    from rasterio import band
+    from rasterio import open as open_raster
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+
+    files = sorted(dtm_dir.glob("spw_dtm_*.tif"))
+    if not files:
+        return {"tiles": [], "status": "No local SPW DTM tiles found.", "files": []}
+    crs = track.manifest["geographic_crs"]
+    matrix, translation = rotation(track)
+    grid_center = center[:, :2] @ matrix.T + translation
+    step = DTM_STEP_M
+    low = np.floor((grid_center.min(axis=0) - 280) / step) * step
+    high = np.ceil((grid_center.max(axis=0) + 280) / step) * step
+    east, north = np.meshgrid(
+        np.arange(low[0], high[0] + step, step),
+        np.arange(high[1], low[1] - step, -step),
+    )
+    heights = np.full(east.shape, np.nan, dtype="float32")
+    transform = Affine(step, 0, low[0] - step / 2, 0, -step, high[1] + step / 2)
+    for path in files:
+        with open_raster(path) as src:
+            if src.crs.to_epsg() != 3812 or crs != "EPSG:3812":
+                raise ValueError(f"Expected EPSG:3812 for {path} and circuit.")
+            sampled = np.full_like(heights, np.nan)
+            reproject(
+                band(src, 1),
+                sampled,
+                dst_transform=transform,
+                dst_crs=crs,
+                dst_nodata=np.nan,
+                resampling=Resampling.average,
+            )
+            valid = np.isfinite(sampled)
+            heights[valid] = sampled[valid]
+
+    xy = (np.stack((east, north), axis=-1) - translation) @ np.linalg.inv(matrix).T
+    z = heights.astype("float64") - DTM_OFFSET_M
+    valid = np.isfinite(z)
+    # Apply the visual clearance against both banking configurations. Nearby
+    # sections are considered independently, including hairpins or branches.
+    points = xy[valid]
+    distances, neighbors = cKDTree(center[:, :2]).query(
+        points, k=24, distance_upper_bound=30
+    )
+    banked = track
+    edge_floor = []
+    for station in stations:
+        surface = banked.surface(station)
+        frame = surface.frame
+        bank = surface.crossfall_slope
+        edge_floor.append(
+            surface.position[2]
+            + min(0, bank * frame.left_limit_m, bank * frame.right_limit_m)
+        )
+    edge_floor = np.r_[edge_floor, np.inf]
+    width = max(
+        max(s.frame.left_limit_m, -s.frame.right_limit_m)
+        for s in (track.surface(station) for station in stations)
+    )
+    buffer = width + np.sqrt(2) * step
+    blend = np.clip((buffer + 8 - distances) / 8, 0, 1)
+    lowering = (
+        z[valid, None] - np.minimum(z[valid, None], edge_floor[neighbors] - 0.55)
+    ) * blend
+    max_lowering = np.max(lowering, axis=1, initial=0)
+    z[valid] -= max_lowering
+
+    xyz = np.dstack((xy, z)) - origin
+    positions = viewer_axes(xyz)
+    # Compute once on the grid so adjacent tiles share exactly the same normals.
+    gradients = []
+    for axis in (0, 1):
+        prior = np.roll(z, 1, axis=axis)
+        following = np.roll(z, -1, axis=axis)
+        if axis == 0:
+            prior[0] = following[-1] = np.nan
+        else:
+            prior[:, 0] = following[:, -1] = np.nan
+        span = np.isfinite(prior).astype(int) + np.isfinite(following)
+        gradients.append(
+            (
+                np.where(np.isfinite(following), following, z)
+                - np.where(np.isfinite(prior), prior, z)
+            )
+            / (step * np.maximum(span, 1))
+        )
+    local_gradient = np.stack((gradients[1], -gradients[0]), axis=-1) @ matrix
+    normal = viewer_axes(np.dstack((-local_gradient, np.ones_like(z))))
+    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+    vertices = np.dstack((positions, normal))
+
+    tiles, triangles = [], 0
+    with (output / "terrain.bin").open("wb") as stream:
+        for j in range(0, z.shape[0] - 1, TILE_CELLS):
+            for i in range(0, z.shape[1] - 1, TILE_CELLS):
+                tile = vertices[j : j + TILE_CELLS + 1, i : i + TILE_CELLS + 1].reshape(
+                    -1, 6
+                )
+                mask = valid[j : j + TILE_CELLS + 1, i : i + TILE_CELLS + 1]
+                index = np.arange(mask.size).reshape(mask.shape)
+                a, b, c, d = (
+                    part.ravel()
+                    for part in (
+                        index[:-1, :-1],
+                        index[:-1, 1:],
+                        index[1:, :-1],
+                        index[1:, 1:],
+                    )
+                )
+                faces = np.vstack(
+                    (np.column_stack((a, c, b)), np.column_stack((b, c, d)))
+                )
+                faces = faces[mask.ravel()[faces].all(axis=1)]
+                if not len(faces):
+                    continue
+                used, mapped = np.unique(faces.ravel(), return_inverse=True)
+                tiles.append(
+                    {
+                        "offset": stream.tell(),
+                        "vertices": len(used),
+                        "indices": mapped.size,
+                    }
+                )
+                tile[used].astype("<f4").tofile(stream)
+                mapped.astype("<u4").tofile(stream)
+                triangles += len(faces)
+    return {
+        "tiles": tiles,
+        "triangles": triangles,
+        "files": [p.name for p in files],
+        "grid_coverage": float(valid.mean()),
+        "step_m": step,
+        "dng_minus_local_m": DTM_OFFSET_M,
+        "max_visual_lowering_m": float(max_lowering.max(initial=0)),
+        "status": "Historical DTM · approximate alignment"
+        if tiles
+        else "No DTM coverage near circuit.",
+    }
+
+
+def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
+    summary_file = replay.with_name("validation_summary.json")
+    details = {"name": replay.stem, "lapTime": None, "banked": None}
+    if summary_file.is_file():
+        summary = json.loads(summary_file.read_text(encoding="utf-8"))
+        digest = sha256(replay.read_bytes()).hexdigest()
+        for episode in summary.get("episodes", []):
+            if episode.get("trajectory_sha256") == digest:
+                if summary.get("geometry_sha256") != track.geometry_sha256:
+                    raise ValueError(
+                        "Replay summary lists a different geometry checksum."
+                    )
+                details.update(
+                    lapTime=episode.get("lap_time_s"),
+                    banked=summary["historical_bank_sensitivity"],
+                )
+                if replay.resolve() == DEFAULT_REPLAY.resolve():
+                    details["name"] = "Conventional lap"
+                break
+    with replay.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        fields = [name for name in REPLAY_COLUMNS if name in (reader.fieldnames or [])]
+        if not {"x_m", "y_m", "z_m"} <= set(fields) or not {
+            "elapsed_s",
+            "time_s",
+        } & set(fields):
+            raise ValueError("Expected a Spa trajectory CSV with time and XYZ fields.")
+        with (output / "replay.csv").open(
+            "w", encoding="utf-8", newline=""
+        ) as destination:
+            writer = csv.DictWriter(
+                destination, fields, extrasaction="ignore", lineterminator="\n"
+            )
+            writer.writeheader()
+            writer.writerows(reader)
+    return details
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--geometry", type=Path, default=DEFAULT_SPA_GEOMETRY)
+    parser.add_argument("--replay", type=Path, default=DEFAULT_REPLAY)
+    parser.add_argument("--dtm-dir", type=Path, default=DTM)
+    parser.add_argument("--no-terrain", action="store_true")
+    args = parser.parse_args()
+    output = OUTPUT
+    output.mkdir(parents=True, exist_ok=True)
+    flat = SpaTrack.load(args.geometry)
+    banked = SpaTrack.load(args.geometry, historical_bank=True)
+    origin = np.round(flat.surface(0).position, -2)
+    stations, center = road_assets(output, args.geometry, (flat, banked), origin)
+    terrain = {"tiles": [], "status": "Terrain export disabled.", "files": []}
+    if not args.no_terrain:
+        terrain = terrain_assets(output, banked, center, stations, origin, args.dtm_dir)
+    manifest = {
+        "version": 1,
+        "origin": origin.tolist(),
+        "length": flat.length_m,
+        "geometrySha256": flat.geometry_sha256,
+        "roadRows": len(stations),
+        "historicalEvidence": HISTORICAL.is_file(),
+        "terrain": terrain,
+        "replay": replay_asset(args.replay, output, flat),
+    }
+    (output / "manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        f"Exported {len(stations):,} road rows and {terrain.get('triangles', 0):,} DTM faces to {output}."
+    )
+
+
+if __name__ == "__main__":
+    main()
