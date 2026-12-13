@@ -1,0 +1,25 @@
+algorithm = "ppo"
+circuit = "spa"
+vehicle_profile = "calibrated"
+timesteps = 1000000
+seed = 1171
+device = "cpu"
+n_envs = 4
+vec_env = "subproc"
+network_arch = [64, 64]
+learning_rate = 0.0003
+gamma = 0.999
+eval_every = 16384
+checkpoint_every = 65536
+time_limit_s = 300.0
+section_length_m = 300.0
+randomize_start_station = true
+normalize_observations = true
+output_dir = "outputs/training/ppo-spa-initial"
+
+[ppo]
+n_steps = 1024
+batch_size = 256
+n_epochs = 5
+gae_lambda = 0.98
+policy_std = 0.2

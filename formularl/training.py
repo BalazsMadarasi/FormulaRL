@@ -31,12 +31,18 @@ from stable_baselines3.common.vec_env import (
     VecNormalize,
 )
 
+from formularl.driving_env import (
+    ANALYTICAL_OBSERVATION_SCHEMA,
+    OBSERVATION_FIELDS,
+    SPA_OBSERVATION_FIELDS,
+)
 from formularl.training_config import (
     ROOT,
     TrainingConfig,
     config_from_dict,
     make_driving_env,
     profile_path,
+    spa_geometry_path,
 )
 from formularl.training_observability import OperationalMonitor, operational_monitor
 
@@ -44,6 +50,7 @@ ALGORITHMS = {"ppo": PPO, "sac": SAC}
 CHECKPOINT_VERSION = 1
 OUTCOMES = (
     "lap_complete",
+    "section_complete",
     "off_track",
     "physics_domain",
     "invalid_geometry",
@@ -59,11 +66,17 @@ class DrivingMonitor(Monitor):
     def __init__(self, config: TrainingConfig) -> None:
         env = make_driving_env(config)
         super().__init__(env)
-        self.track_length_m = env.track.length_m
         self.randomize = config.randomize_starts
+        self.randomize_station = config.randomize_start_station
 
     def reset(self, **kwargs):
-        options = {"randomize": self.randomize, **(kwargs.pop("options", None) or {})}
+        options = kwargs.pop("options", None) or {}
+        options = {
+            "randomize": self.randomize,
+            "randomize_station": self.randomize_station
+            and "start_station_m" not in options,
+            **options,
+        }
         self.speed_sum = self.speed_max = self.lateral_sq_sum = self.lateral_max = 0.0
         self.front_utilization = self.rear_utilization = 0.0
         return super().reset(options=options, **kwargs)
@@ -87,7 +100,7 @@ class DrivingMonitor(Monitor):
             episode.update(
                 outcome=info["outcome"],
                 lap_time_s=info["lap_time_s"],
-                progress_fraction=info["progress_m"] / self.track_length_m,
+                progress_fraction=info["progress_m"] / info["episode_distance_m"],
                 low_speed_exit=info["physics_status"] in LOW_SPEED_STATUSES,
                 mean_speed_mps=self.speed_sum / episode["l"],
                 max_speed_mps=self.speed_max,
@@ -292,9 +305,10 @@ def run_metadata(config: TrainingConfig, device: str) -> dict:
         path = profile_path(profile)
         hashes[f"configs/{path.name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
     git_status = _git("status", "--porcelain")
-    return {
+    metadata = {
         "started_utc": datetime.now(UTC).isoformat(),
         "config": asdict(config),
+        "observation_schema": config.observation_schema,
         "resolved_device": device,
         "python": platform.python_version(),
         "packages": packages,
@@ -309,6 +323,22 @@ def run_metadata(config: TrainingConfig, device: str) -> dict:
             "holdout": config.holdout_seeds,
         },
     }
+    if config.circuit == "spa":
+        metadata["simulation_geometry_sha256"] = _spa_geometry_digest(config)
+    return metadata
+
+
+def _spa_geometry_digest(config: TrainingConfig) -> str:
+    return hashlib.sha256(spa_geometry_path(config).read_bytes()).hexdigest()
+
+
+def _check_checkpoint_geometry(config: TrainingConfig, manifest: dict) -> None:
+    if config.circuit == "spa":
+        recorded = manifest["run_metadata"].get("simulation_geometry_sha256")
+        if recorded != _spa_geometry_digest(config):
+            raise ValueError(
+                "Checkpoint Spa simulation geometry checksum differs from the current artifact."
+            )
 
 
 def read_checkpoint(checkpoint: Path | str) -> dict:
@@ -317,6 +347,11 @@ def read_checkpoint(checkpoint: Path | str) -> dict:
     if manifest.get("schema_version") != CHECKPOINT_VERSION:
         raise ValueError(f"Unsupported checkpoint schema in {root}")
     config = config_from_dict(manifest["config"])
+    schema = manifest.get("observation_schema", ANALYTICAL_OBSERVATION_SCHEMA)
+    if schema != config.observation_schema:
+        raise ValueError(
+            f"Checkpoint observation schema {schema!r} is incompatible with {config.observation_schema!r}."
+        )
     expected = {"model.zip"}
     if config.normalize_observations or config.normalize_rewards:
         expected.add("normalization.pkl")
@@ -338,7 +373,15 @@ def load_policy(
     root = Path(checkpoint)
     manifest = read_checkpoint(root)
     config = config_from_dict(manifest["config"])
+    _check_checkpoint_geometry(config, manifest)
     model = ALGORITHMS[config.algorithm].load(root / "model.zip", device=device)
+    fields = SPA_OBSERVATION_FIELDS if config.circuit == "spa" else OBSERVATION_FIELDS
+    if model.observation_space.shape != (len(fields),) or model.action_space.shape != (
+        2,
+    ):
+        raise ValueError(
+            "Checkpoint model spaces are incompatible with its driving observation schema."
+        )
     _check_checkpoint_counters(model, manifest)
     normalization = None
     if "normalization.pkl" in manifest["files"]:
@@ -570,6 +613,7 @@ class TrainingCallback(BaseCallback):
                     "schema_version": CHECKPOINT_VERSION,
                     "kind": kind,
                     "config": asdict(self.config),
+                    "observation_schema": self.config.observation_schema,
                     "timesteps": self.num_timesteps,
                     "optimization_updates": self.model._n_updates,
                     "optimizer_steps_per_network": _optimizer_steps(self.model),
@@ -669,6 +713,7 @@ def _train(
         manifest = read_checkpoint(resume) if resume is not None else None
         if manifest is not None:
             validate_resume(config, manifest)
+            _check_checkpoint_geometry(config, manifest)
         initial = 0 if manifest is None else manifest["timesteps"]
         initial_updates = 0 if manifest is None else manifest["optimization_updates"]
         history = [] if manifest is None else manifest["evaluation_history"]

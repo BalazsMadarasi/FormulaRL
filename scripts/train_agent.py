@@ -22,7 +22,7 @@ def main() -> None:
     )
     parser.add_argument("--n-envs", type=int)
     parser.add_argument("--vec-env", choices=("dummy", "subproc"))
-    parser.add_argument("--circuit", choices=("circle", "representative"))
+    parser.add_argument("--circuit", choices=("circle", "representative", "spa"))
     parser.add_argument("--resume", type=Path, help="Path to a checkpoint directory.")
     parser.add_argument("--output-dir")
     parser.add_argument("--sentry", action=argparse.BooleanOptionalAction, default=None)
@@ -37,7 +37,7 @@ def main() -> None:
                 config, output_dir=f"{config.output_dir}-resume-{manifest['timesteps']}"
             )
         else:
-            config = TrainingConfig()
+            config = TrainingConfig(circuit=args.circuit or "circle")
         overrides = {
             key: value
             for key, value in vars(args).items()

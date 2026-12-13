@@ -15,10 +15,11 @@ from numpy.typing import NDArray
 from stable_baselines3.common.base_class import BaseAlgorithm
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-from formularl.analytical_track import AnalyticalTrack
-from formularl.driving_env import FormulaDrivingEnv
+from formularl.analytical_track import DrivingTrack
+from formularl.driving_env import FormulaDrivingEnv, SurfaceTrack
 from formularl.track_controller import TrackController
 from formularl.training_config import TrainingConfig, make_driving_env
+from formularl.vehicle_dynamics import surface_motion
 
 Observation = NDArray[np.float32]
 Action = NDArray[np.float32]
@@ -37,13 +38,14 @@ def _write_csv(path: Path, rows: Iterable[dict[str, Any]]) -> None:
         writer.writerows(remaining)
 
 
-def _track_rows(track: AnalyticalTrack) -> Iterable[dict[str, float]]:
-    stations, _ = track.sample(2.0)
+def _track_rows(track: DrivingTrack) -> Iterable[dict[str, float]]:
+    stations = np.arange(0, track.length_m, 2.0)
+    surface = track if isinstance(track, SurfaceTrack) else None
     for station in (*stations, track.length_m):
         frame = track.frame(station)
         left_x, left_y = frame.left_boundary_xy
         right_x, right_y = frame.right_boundary_xy
-        yield {
+        row = {
             "station_m": station,
             "x_m": frame.x_m,
             "y_m": frame.y_m,
@@ -54,13 +56,20 @@ def _track_rows(track: AnalyticalTrack) -> Iterable[dict[str, float]]:
             "right_y_m": right_y,
             "curvature_inv_m": frame.curvature_inv_m,
         }
+        if surface is not None:
+            row.update(
+                z_m=surface.surface(station).position[2],
+                left_z_m=surface.surface(station, frame.left_limit_m).position[2],
+                right_z_m=surface.surface(station, frame.right_limit_m).position[2],
+            )
+        yield row
 
 
 def _trajectory_row(
     info: dict[str, Any], action: Action | None = None, reward: float = 0.0
 ) -> dict[str, Any]:
     x, y, heading, u, v, yaw, steering = info["state"]
-    return {
+    row = {
         "elapsed_s": info["elapsed_s"],
         "station_m": info["station_m"],
         "unwrapped_station_m": info["unwrapped_station_m"],
@@ -98,6 +107,25 @@ def _trajectory_row(
             for name in ("progress", "time", "failure")
         },
     }
+    if "surface" in info:
+        surface = info["surface"]
+        row["z_m"] = None
+        row.update(
+            dict.fromkeys(
+                ("body_forward_z", "normal_x", "normal_y", "normal_z", "speed_xyz_mps")
+            )
+        )
+        if info["projection_valid"]:
+            motion = surface_motion(info["state"], surface.height_derivatives)
+            row.update(
+                z_m=surface.position[2],
+                body_forward_z=motion.forward[2],
+                normal_x=motion.normal[0],
+                normal_y=motion.normal[1],
+                normal_z=motion.normal[2],
+                speed_xyz_mps=sqrt(u * u + v * v),
+            )
+    return row
 
 
 def _episode(
@@ -107,11 +135,16 @@ def _episode(
     randomize: bool,
     export: Path | None,
     gamma: float,
+    *,
+    randomize_station: bool = False,
 ) -> dict[str, Any]:
     # Keep random-policy actions independent of the sampled initial driving state.
     action_seed = int(np.random.SeedSequence([seed, 1]).generate_state(1)[0])
     env.action_space.seed(action_seed)
-    observation, info = env.reset(seed=seed, options={"randomize": randomize})
+    observation, info = env.reset(
+        seed=seed,
+        options={"randomize": randomize, "randomize_station": randomize_station},
+    )
     initial = _trajectory_row(info)
     trajectory = [initial] if export is not None else None
     steps = substeps = attempts = projection_invalid_steps = 0
@@ -146,9 +179,7 @@ def _episode(
         lateral_squared += info["lateral_m"] ** 2
         max_lateral = max(max_lateral, abs(info["lateral_m"]))
         max_heading = max(max_heading, abs(info["heading_error_rad"]))
-        min_clearance = min(
-            min_clearance, info["left_clearance_m"], info["right_clearance_m"]
-        )
+        min_clearance = min(min_clearance, info["min_boundary_clearance_m"])
         peak_front = max(peak_front, info["peak_front_utilization"])
         peak_rear = max(peak_rear, info["peak_rear_utilization"])
         peak_pitch = max(peak_pitch, info["max_pitch_residual_n"])
@@ -310,13 +341,23 @@ def evaluate_policy(
             ignore.write("*\n")
 
     start = perf_counter()
-    with make_driving_env(config) as env:
+    with make_driving_env(config, evaluation=True) as env:
         base = env.unwrapped
-        controller = (
-            TrackController(base.track, base.parameters, base.road)
-            if baseline == "controller"
-            else None
-        )
+        if isinstance(model, BaseAlgorithm) and (
+            model.observation_space != env.observation_space
+            or model.action_space != env.action_space
+        ):
+            raise ValueError(
+                f"Policy spaces are incompatible with driving schema {env.observation_schema!r}."
+            )
+        controller = None
+        if baseline == "controller":
+            if config.circuit == "spa":
+                from formularl.spa_controller import SpaController
+
+                controller = SpaController(base.track, base.parameters, base.road)
+            else:
+                controller = TrackController(base.track, base.parameters, base.road)
         if baseline == "untrained":
             from formularl.training import make_model
 
@@ -345,6 +386,7 @@ def evaluate_policy(
                 randomize,
                 None if output_dir is None else output_dir / f"seed_{seed}.csv",
                 config.gamma,
+                randomize_station=randomize and config.randomize_start_station,
             )
             for seed in seeds
         ]
@@ -355,6 +397,7 @@ def evaluate_policy(
             "algorithm": config.algorithm if model is not None else None,
             "circuit": config.circuit,
             "circuit_length_m": base.track.length_m,
+            "observation_schema": env.observation_schema,
             "vehicle_profile": config.vehicle_profile,
             "time_limit_s": config.time_limit_s,
             "reward_mode": config.reward_mode,

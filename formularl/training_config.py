@@ -8,7 +8,12 @@ from sysconfig import get_path
 from typing import Any, Literal
 
 from formularl.analytical_track import AnalyticalTrack
-from formularl.driving_env import CONTROL_DT_S, FormulaDrivingEnv
+from formularl.driving_env import (
+    ANALYTICAL_OBSERVATION_SCHEMA,
+    CONTROL_DT_S,
+    SPA_OBSERVATION_SCHEMA,
+    FormulaDrivingEnv,
+)
 from formularl.vehicle_forces import VehicleParameters
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +49,7 @@ class SACConfig:
 @dataclass(frozen=True)
 class TrainingConfig:
     algorithm: Literal["ppo", "sac"] = "ppo"
-    circuit: Literal["circle", "representative"] = "circle"
+    circuit: Literal["circle", "representative", "spa"] = "circle"
     vehicle_profile: Literal["calibrated", "nominal"] = "calibrated"
     timesteps: int = 4_096
     seed: int = 1171
@@ -58,7 +63,11 @@ class TrainingConfig:
     gamma: float = 0.999
     eval_every: int = 2_048
     checkpoint_every: int = 2_048
-    time_limit_s: float = 45.0
+    time_limit_s: float | None = None
+    spa_geometry_path: str | None = None
+    start_station_m: float = 0.0
+    randomize_start_station: bool = False
+    section_length_m: float | None = None
     output_dir: str = "outputs/training/ppo-smoke"
     normalize_observations: bool = False
     normalize_rewards: bool = False
@@ -74,7 +83,7 @@ class TrainingConfig:
     def __post_init__(self) -> None:
         choices = (
             (self.algorithm, ("ppo", "sac"), "algorithm"),
-            (self.circuit, ("circle", "representative"), "circuit"),
+            (self.circuit, ("circle", "representative", "spa"), "circuit"),
             (self.vehicle_profile, PROFILE_FILES, "vehicle_profile"),
             (self.device, ("cpu", "cuda", "auto"), "device"),
             (self.vec_env, ("dummy", "subproc"), "vec_env"),
@@ -110,6 +119,7 @@ class TrainingConfig:
             self.normalize_observations,
             self.normalize_rewards,
             self.randomize_starts,
+            self.randomize_start_station,
             self.evaluation_randomize,
             self.deterministic,
             self.sentry,
@@ -117,9 +127,27 @@ class TrainingConfig:
         ):
             if type(value) is not bool:
                 raise ValueError("Training switches must be booleans.")
+        if self.time_limit_s is None:
+            object.__setattr__(
+                self, "time_limit_s", 300.0 if self.circuit == "spa" else 45.0
+            )
         if not isfinite(self.time_limit_s) or self.time_limit_s < CONTROL_DT_S:
             raise ValueError(
                 "The episode time limit must allow at least one control step."
+            )
+        if not isfinite(self.start_station_m):
+            raise ValueError("Start station must be finite.")
+        if self.section_length_m is not None and (
+            not isfinite(self.section_length_m) or self.section_length_m <= 0
+        ):
+            raise ValueError("Section distance must be finite and positive.")
+        if self.spa_geometry_path is not None and (
+            self.circuit != "spa"
+            or not isinstance(self.spa_geometry_path, str)
+            or not self.spa_geometry_path.strip()
+        ):
+            raise ValueError(
+                "Provide a nonempty Spa geometry path only for circuit='spa'."
             )
         if (
             not 0 < self.gamma <= 1
@@ -192,6 +220,14 @@ class TrainingConfig:
                         "SAC ent_coef must be nonnegative, 'auto', or 'auto_<positive value>'."
                     )
 
+    @property
+    def observation_schema(self) -> str:
+        return (
+            SPA_OBSERVATION_SCHEMA
+            if self.circuit == "spa"
+            else ANALYTICAL_OBSERVATION_SCHEMA
+        )
+
 
 def config_from_dict(values: dict[str, Any]) -> TrainingConfig:
     settings = dict(values)
@@ -216,14 +252,31 @@ def profile_path(profile: str) -> Path:
     return checkout if checkout.is_file() else installed
 
 
-def make_driving_env(config: TrainingConfig) -> FormulaDrivingEnv:
-    track = (
-        AnalyticalTrack.circle()
-        if config.circuit == "circle"
-        else AnalyticalTrack.circuit()
-    )
+def spa_geometry_path(config: TrainingConfig) -> Path:
+    from formularl.spa_track import DEFAULT_SPA_GEOMETRY
+
+    if config.spa_geometry_path is not None:
+        return Path(config.spa_geometry_path)
+    return ROOT / DEFAULT_SPA_GEOMETRY
+
+
+def make_driving_env(
+    config: TrainingConfig, *, evaluation: bool = False
+) -> FormulaDrivingEnv:
+    if config.circuit == "spa":
+        from formularl.spa_track import SpaTrack
+
+        track = SpaTrack.load(spa_geometry_path(config))
+    else:
+        track = (
+            AnalyticalTrack.circle()
+            if config.circuit == "circle"
+            else AnalyticalTrack.circuit()
+        )
     return FormulaDrivingEnv(
         track,
         VehicleParameters.load(profile_path(config.vehicle_profile)),
         time_limit_s=config.time_limit_s,
+        start_station_m=config.start_station_m,
+        section_length_m=None if evaluation else config.section_length_m,
     )

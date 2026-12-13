@@ -1,16 +1,21 @@
-"""Gymnasium environment for one lap of an analytical flat circuit."""
+"""Gymnasium environment for closed-circuit driving."""
 
-from math import atan2, cos, hypot, isfinite, sin
+from math import atan2, cos, hypot, isclose, isfinite, sin
 from pathlib import Path
 from sysconfig import get_path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 from numpy.typing import NDArray
 
-from formularl.analytical_track import AnalyticalTrack, TrackPosition
+from formularl.analytical_track import (
+    AnalyticalTrack,
+    DrivingTrack,
+    Projection,
+    TrackPosition,
+)
 from formularl.vehicle_dynamics import (
     DEFAULT_DT_S,
     MIN_DYNAMIC_SPEED_MPS,
@@ -29,6 +34,10 @@ PHYSICS_DT_S = DEFAULT_DT_S
 SUBSTEPS = 5
 CONTROL_DT_S = PHYSICS_DT_S * SUBSTEPS
 LOOKAHEAD_M = (0.0, 15.0, 35.0, 70.0, 120.0)
+SPA_CURVATURE_LOOKAHEAD_M = (180.0, 260.0)
+SPA_SURFACE_LOOKAHEAD_M = (0.0, 30.0, 90.0, 180.0)
+ANALYTICAL_OBSERVATION_SCHEMA = "analytical-v1"
+SPA_OBSERVATION_SCHEMA = "spa-v1"
 AIR_DENSITY_KG_M3 = 1.14
 OBSERVATION_FIELDS = (
     "forward_speed",
@@ -48,6 +57,22 @@ OBSERVATION_FIELDS = (
     "lap_progress",
     "time_remaining",
 )
+SPA_OBSERVATION_FIELDS = (
+    *OBSERVATION_FIELDS,
+    *(f"curvature_{d:g}m" for d in SPA_CURVATURE_LOOKAHEAD_M),
+    *(
+        f"{feature}_{d:g}m"
+        for d in SPA_SURFACE_LOOKAHEAD_M
+        for feature in (
+            "grade_slope",
+            "normal_curvature",
+            "crossfall_slope",
+            "left_limit",
+            "right_limit",
+        )
+    ),
+)
+SPA_PREVIEW_SCALES = (0.15, 0.01, 0.08, 6.0, 6.0)
 DOMAIN_FAILURES = {
     "loss_of_contact",
     "unsupported_low_speed",
@@ -56,6 +81,23 @@ DOMAIN_FAILURES = {
     "stopped",
     "stationary",
 }
+
+
+class RoadSurface(Protocol):
+    @property
+    def position(self) -> tuple[float, float, float]: ...
+
+    @property
+    def height_derivatives(self) -> tuple[float, float, float, float, float]: ...
+
+
+@runtime_checkable
+class SurfaceTrack(DrivingTrack, Protocol):
+    def surface(self, station_m: float, lateral_m: float = 0.0) -> RoadSurface: ...
+
+    def surface_preview(
+        self, station_m: float, distances_m: tuple[float, ...]
+    ) -> tuple[tuple[float, float, float, float, float], ...]: ...
 
 
 def calibrated_parameters() -> VehicleParameters:
@@ -74,14 +116,24 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
 
     def __init__(
         self,
-        track: AnalyticalTrack | None = None,
+        track: DrivingTrack | None = None,
         parameters: VehicleParameters | None = None,
         *,
         air_density_kg_m3: float = AIR_DENSITY_KG_M3,
-        time_limit_s: float = 120.0,
+        time_limit_s: float | None = None,
         time_cost_m_per_s: float = 1.0,
         failure_penalty_m: float = 25.0,
+        physics_dt_s: float = PHYSICS_DT_S,
+        start_station_m: float = 0.0,
+        section_length_m: float | None = None,
     ) -> None:
+        self.track = track if track is not None else AnalyticalTrack.circuit()
+        self._surface_track = (
+            self.track if isinstance(self.track, SurfaceTrack) else None
+        )
+        varying = self._surface_track is not None
+        if time_limit_s is None:
+            time_limit_s = 300.0 if varying else 120.0
         if (
             not all(map(isfinite, (time_limit_s, time_cost_m_per_s, failure_penalty_m)))
             or time_limit_s <= 0
@@ -91,7 +143,6 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             raise ValueError(
                 "Use a positive time limit and failure penalty and nonnegative time cost."
             )
-        self.track = track if track is not None else AnalyticalTrack.circuit()
         if not isfinite(
             self.track.length_m + failure_penalty_m + time_cost_m_per_s * time_limit_s
         ):
@@ -103,18 +154,45 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         self.time_limit_s = float(time_limit_s)
         self.time_cost_m_per_s = float(time_cost_m_per_s)
         self.failure_penalty_m = float(failure_penalty_m)
+        ratio = CONTROL_DT_S / physics_dt_s if physics_dt_s > 0 else float("inf")
+        if (
+            not isfinite(ratio)
+            or ratio < 1
+            or not isclose(ratio, round(ratio), rel_tol=0, abs_tol=1e-12)
+        ):
+            raise ValueError("Physics timestep must divide the 50 ms control interval.")
+        if not isfinite(start_station_m):
+            raise ValueError("Start station must be finite.")
+        self.physics_dt_s = float(physics_dt_s)
+        self._substeps = round(ratio)
+        self.start_station_m = float(start_station_m)
+        self.section_length_m = self._section_length(section_length_m)
+        self.observation_schema = (
+            SPA_OBSERVATION_SCHEMA if varying else ANALYTICAL_OBSERVATION_SCHEMA
+        )
+        self.observation_fields = (
+            SPA_OBSERVATION_FIELDS if varying else OBSERVATION_FIELDS
+        )
         self.model = BicycleModel(self.parameters)
         self.action_space = spaces.Box(-1, 1, shape=(2,), dtype=np.float32)
         # Exact encoding bounds for trigonometric and actuator features. Other
         # features retain valid out-of-envelope values in terminal observations.
         low = np.full(
-            len(OBSERVATION_FIELDS), -np.finfo(np.float32).max, dtype=np.float32
+            len(self.observation_fields), -np.finfo(np.float32).max, dtype=np.float32
         )
         high = -low
         low[[3, 5, 6, 15]] = [-1, -1, -1, 0]
         high[[3, 5, 6, 15]] = 1
         self.observation_space = spaces.Box(low, high, dtype=np.float32)
         self._active = False
+
+    def _section_length(self, distance: float | None) -> float | None:
+        if distance is None:
+            return None
+        distance = float(distance)
+        if not 0 < distance < self.track.length_m:
+            raise ValueError("A section must be positive and shorter than one lap.")
+        return distance
 
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
@@ -126,32 +204,60 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             "lateral_offset_m",
             "heading_error_rad",
             "speed_mps",
+            "start_station_m",
+            "section_length_m",
+            "randomize_station",
         }
         if unknown:
             raise ValueError(f"Unknown reset options: {sorted(unknown)}")
+        if options.get("randomize_station", False) and "start_station_m" in options:
+            raise ValueError("Choose a fixed or a randomized reset station.")
+        requested_station = float(options.get("start_station_m", self.start_station_m))
+        if options.get("randomize_station", False):
+            requested_station = float(self.np_random.uniform(0, self.track.length_m))
+        frame = self.track.frame(requested_station)
+        midpoint = 0.0
+        if not frame.right_limit_m < midpoint < frame.left_limit_m:
+            midpoint = (frame.left_limit_m + frame.right_limit_m) / 2
+        radius = min(
+            0.75,
+            (midpoint - frame.right_limit_m) / 2,
+            (frame.left_limit_m - midpoint) / 2,
+        )
         if options.get("randomize", False):
-            lateral = float(self.np_random.uniform(-0.75, 0.75))
+            lateral = midpoint + float(self.np_random.uniform(-radius, radius))
             heading = float(self.np_random.uniform(-0.03, 0.03))
             speed = float(self.np_random.uniform(13.5, 16.5))
         else:
-            lateral, heading, speed = 0.0, 0.0, 15.0
+            lateral, heading, speed = midpoint, 0.0, 15.0
         lateral = float(options.get("lateral_offset_m", lateral))
         heading = float(options.get("heading_error_rad", heading))
         speed = float(options.get("speed_mps", speed))
-        frame = self.track.frame(0.0)
         if (
             not all(map(isfinite, (lateral, heading, speed)))
-            or abs(lateral) >= frame.half_width_m
+            or not frame.right_limit_m < lateral < frame.left_limit_m
             or speed < MIN_DYNAMIC_SPEED_MPS
         ):
             raise ValueError(
                 "A spawn must be finite, inside the track and within the driving speed domain."
             )
-        x, y = frame.offset_xy(lateral)
-        self._state = VehicleState(x, y, frame.heading_rad + heading, speed)
-        self._position = TrackPosition(
-            frame, 0.0, lateral, atan2(sin(heading), cos(heading))
+        section = self._section_length(
+            options.get("section_length_m", self.section_length_m)
         )
+        x, y = frame.offset_xy(lateral)
+        position = TrackPosition(
+            frame, frame.station_m, lateral, atan2(sin(heading), cos(heading))
+        )
+        surface = self._surface_for(position)
+        self._state = VehicleState(x, y, frame.heading_rad + heading, speed)
+        self._position = position
+        self._section_episode = section is not None
+        self._episode_distance_m = self.track.length_m if section is None else section
+        self._start_station_m = frame.station_m
+        self._surface = surface
+        self._stage_pose = None
+        self._stage_projection = None
+        self._stage_surface = None
         self._progress_m = 0.0
         self._elapsed_s = 0.0
         self._active = True
@@ -175,6 +281,23 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
     def _observation(self) -> NDArray[np.float32]:
         state, position = self._state, self._position
         half_width = position.frame.half_width_m
+        surface = self._surface_track
+        preview = ()
+        if surface is not None:
+            station = position.frame.station_m
+            preview = (
+                *(
+                    k / 0.02
+                    for k in surface.lookahead_curvatures(
+                        station, SPA_CURVATURE_LOOKAHEAD_M
+                    )
+                ),
+                *(
+                    value / scale
+                    for row in surface.surface_preview(station, SPA_SURFACE_LOOKAHEAD_M)
+                    for value, scale in zip(row, SPA_PREVIEW_SCALES, strict=True)
+                ),
+            )
         observation = np.array(
             (
                 state.u_mps / 80,
@@ -192,8 +315,9 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
                         position.frame.station_m, LOOKAHEAD_M
                     )
                 ),
-                self._progress_m / self.track.length_m,
+                self._progress_m / self._episode_distance_m,
                 (self.time_limit_s - self._elapsed_s) / self.time_limit_s,
+                *preview,
             ),
             dtype=np.float32,
         )
@@ -203,7 +327,7 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
 
     def _info(self) -> dict[str, Any]:
         state, pos = self._state, self._position
-        return {
+        info = {
             "state": state,
             "station_m": pos.frame.station_m,
             "unwrapped_station_m": pos.unwrapped_station_m,
@@ -217,7 +341,14 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             "projection_valid": True,
             "lap_count": 0,
             "lap_time_s": None,
+            "section_time_s": None,
+            "start_station_m": self._start_station_m,
+            "episode_distance_m": self._episode_distance_m,
+            "observation_schema": self.observation_schema,
         }
+        if self._surface is not None:
+            info["surface"] = self._surface
+        return info
 
     def _reward_components(
         self, progress: float, elapsed: float, failed: bool
@@ -231,12 +362,50 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             # Remove banked forward credit and pay the unused horizon cost.
             # The extra lap-length debit places failure below any valid timeout.
             components["failure"] = -(
-                self.track.length_m
+                self._episode_distance_m
                 + self.failure_penalty_m
                 + max(0.0, self._progress_m)
                 + self.time_cost_m_per_s * (self.time_limit_s - self._elapsed_s)
             )
         return components
+
+    def _project(self, state: VehicleState, previous: VehicleState) -> Projection:
+        displacement = hypot(state.x_m - previous.x_m, state.y_m - previous.y_m)
+        max_offset = abs(self._position.lateral_m) + displacement
+        curvature = self.track.max_curvature_inv_m
+        metric = self.track.min_station_metric * (1 - curvature * max_offset)
+        travel_bound = displacement / metric + 1e-5 if metric > 0 else float("inf")
+        if travel_bound >= self.track.length_m / 4 or travel_bound * curvature >= 0.5:
+            return Projection(None, "travel_bound_exceeded")
+        return self.track.project(
+            *state[:3],
+            previous_station_m=self._position.unwrapped_station_m,
+            max_station_change_m=travel_bound,
+        )
+
+    def _surface_for(self, position: TrackPosition) -> RoadSurface | None:
+        if self._surface_track is None:
+            return None
+        return self._surface_track.surface(position.frame.station_m, position.lateral_m)
+
+    def _road_at(
+        self, state: VehicleState
+    ) -> tuple[float, float, float, float, float] | None:
+        pose = state[:3]
+        if pose == self._state[:3]:
+            return None if self._surface is None else self._surface.height_derivatives
+        if pose != self._stage_pose:
+            self._stage_pose = pose
+            self._stage_projection = self._project(state, self._state)
+            position = self._stage_projection.position
+            self._stage_surface = (
+                None if position is None else self._surface_for(position)
+            )
+        return (
+            None
+            if self._stage_surface is None
+            else self._stage_surface.height_derivatives
+        )
 
     def step(
         self, action: NDArray[np.float32]
@@ -249,21 +418,43 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         start_time, start_progress = self._elapsed_s, self._progress_m
         outcome, projection_status, physics_status = None, "ok", "ok"
         step_count = attempts = 0
-        lap_time = None
+        finish_time = None
         force: ForceDiagnostics | None = None
         max_front = max_rear = max_pitch_error = 0.0
         min_front = min_rear = None
-        for _ in range(SUBSTEPS):
-            prev_state, prev_position = self._state, self._position
+        min_clearance = min(
+            self._position.left_clearance_m, self._position.right_clearance_m
+        )
+        for _ in range(self._substeps):
+            prev_state = self._state
             previous_time = self._elapsed_s
             remaining = self.time_limit_s - previous_time
-            dt = min(PHYSICS_DT_S, remaining)
-            result = self.model.step(
-                prev_state, control, self.road, dt=dt, diagnostics=True
-            )
+            dt = min(self.physics_dt_s, remaining)
+            self._stage_pose = None
+            if self._surface_track is None:
+                result = self.model.step(
+                    prev_state, control, self.road, dt=dt, diagnostics=True
+                )
+            else:
+                result = self.model.step(
+                    prev_state,
+                    control,
+                    self.road,
+                    dt=dt,
+                    diagnostics=True,
+                    surface_at=self._road_at,
+                )
             attempts += 1
             physics_status = result.status
             force = result.diagnostics
+            if physics_status == "surface_query_failed":
+                projection_status = (
+                    "surface_query_failed"
+                    if self._stage_projection is None
+                    else self._stage_projection.status
+                )
+                outcome = "invalid_geometry"
+                break
             if physics_status not in DOMAIN_FAILURES and physics_status != "ok":
                 raise RuntimeError(
                     f"Bicycle step failed numerically at {previous_time:.6f} s: {physics_status}"
@@ -329,23 +520,14 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
                 outcome = "physics_domain"
                 break
 
-            displacement = hypot(
-                self._state.x_m - prev_state.x_m, self._state.y_m - prev_state.y_m
+            cached = (
+                self._stage_pose == self._state[:3]
+                and self._stage_projection is not None
             )
-            max_offset = abs(prev_position.lateral_m) + displacement
-            metric = 1 - self.track.max_curvature_inv_m * max_offset
-            travel_bound = displacement / metric + 1e-5 if metric > 0 else float("inf")
-            if (
-                travel_bound >= self.track.length_m / 4
-                or travel_bound * self.track.max_curvature_inv_m >= 0.5
-            ):
-                projection_status = "travel_bound_exceeded"
-                outcome = "invalid_geometry"
-                break
-            projected = self.track.project(
-                *self._state[:3],
-                previous_station_m=prev_position.unwrapped_station_m,
-                max_station_change_m=travel_bound,
+            projected = (
+                self._stage_projection
+                if cached
+                else self._project(self._state, prev_state)
             )
             projection_status = projected.status
             position = projected.position
@@ -353,20 +535,28 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
                 outcome = "invalid_geometry"
                 break
             self._position = position
+            self._surface = (
+                self._stage_surface if cached else self._surface_for(position)
+            )
+            min_clearance = min(
+                min_clearance, position.left_clearance_m, position.right_clearance_m
+            )
             if not position.on_track:
                 outcome = "off_track"
                 break
-            progress = position.unwrapped_station_m
-            if progress <= -self.track.length_m:
+            progress = position.unwrapped_station_m - self._start_station_m
+            if progress <= -self._episode_distance_m:
                 outcome = "wrong_way"
                 break
-            if progress >= self.track.length_m:
-                fraction = (self.track.length_m - self._progress_m) / (
+            if progress >= self._episode_distance_m:
+                fraction = (self._episode_distance_m - self._progress_m) / (
                     progress - self._progress_m
                 )
-                lap_time = previous_time + fraction * result.elapsed_s
-                self._progress_m = self.track.length_m
-                outcome = "lap_complete"
+                finish_time = previous_time + fraction * result.elapsed_s
+                self._progress_m = self._episode_distance_m
+                outcome = (
+                    "section_complete" if self._section_episode else "lap_complete"
+                )
                 break
             self._progress_m = progress
             if self._elapsed_s >= self.time_limit_s:
@@ -377,15 +567,18 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         truncated = outcome == "time_limit"
         elapsed = self._elapsed_s - start_time
         components = self._reward_components(
-            self._progress_m - start_progress, elapsed, terminated and lap_time is None
+            self._progress_m - start_progress,
+            elapsed,
+            terminated and finish_time is None,
         )
         info = self._info()
         info.update(
             outcome=outcome,
             projection_status=projection_status,
-            projection_valid=projection_status == "ok" and outcome != "physics_domain",
-            lap_count=int(lap_time is not None),
-            lap_time_s=lap_time,
+            projection_valid=outcome not in {"invalid_geometry", "physics_domain"},
+            lap_count=int(outcome == "lap_complete"),
+            lap_time_s=finish_time if outcome == "lap_complete" else None,
+            section_time_s=finish_time if outcome == "section_complete" else None,
             physics_status=physics_status,
             physics_substeps=step_count,
             physics_attempts=attempts,
@@ -398,8 +591,11 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             peak_rear_utilization=max_rear,
             min_front_normal_n=min_front,
             min_rear_normal_n=min_rear,
+            min_boundary_clearance_m=min_clearance,
             max_pitch_residual_n=max_pitch_error,
         )
+        if self._surface_track is not None:
+            info["force_diagnostics"] = force
         observation = self._observation()
         self._active = outcome is None
         return (
