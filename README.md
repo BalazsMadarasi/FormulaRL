@@ -12,7 +12,9 @@ held-out validation laps using the same diagnostic methods.
 ## Spa 3D viewer
 
 Explore the reconstructed Spa circuit and replay recorded simulator laps in
-Brave or another WebGL 2 browser. See the [viewer setup and controls](viewer/README.md).
+Brave or another WebGL 2 browser. After exporting the assets and installing viewer
+dependencies, run `.\scripts\launch_spa_viewer.cmd` from this checkout on Windows.
+See the [viewer setup, graphics and replay controls](viewer/README.md).
 
 ## Windows PowerShell setup
 
