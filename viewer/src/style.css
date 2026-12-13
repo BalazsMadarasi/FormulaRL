@@ -71,6 +71,7 @@ h1 { margin: 6px 0; font-size: clamp(29px, 4vw, 56px); letter-spacing: -0.065em;
 }
 .layer-list label { display: flex; align-items: center; gap: 6px; min-height: 29px; cursor: pointer; }
 .layer-list input { margin: 0 4px 0 0; }
+.graphics select { margin-left: auto; margin-bottom: 4px; min-height: 28px; padding: 3px 8px; }
 .layer-list hr { border: 0; border-top: 1px solid var(--line); margin: 5px 0; }
 .layer-list p { color: var(--muted); margin: 7px 0 0; }
 .swatch { display: inline-block; width: 11px; height: 7px; border-radius: 2px; }

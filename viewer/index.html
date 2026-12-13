@@ -37,6 +37,7 @@
               <label><input id="terrain" type="checkbox" checked> Historical DTM</label>
               <label><input id="banked" type="checkbox"> Historical bank sensitivity</label>
               <hr>
+              <label><input id="provenance" type="checkbox" checked> Scientific overlays</label>
               <label><input id="paint" type="checkbox"><i class="swatch paint"></i> Measured paint sections</label>
               <label><input id="interpolated" type="checkbox"><i class="swatch interpolated"></i> Interpolated sections</label>
               <label><input id="nominal" type="checkbox"><i class="swatch nominal"></i> Nominal width &amp; transitions</label>
@@ -44,6 +45,23 @@
               <label><input id="trajectory" type="checkbox"><i class="swatch trajectory"></i> Recorded trajectory</label>
               <label><input id="elevation" type="checkbox"><i class="swatch elevation"></i> Road elevation</label>
               <p id="elevation-key" hidden></p>
+            </div>
+          </details>
+          <details class="popover graphics">
+            <summary>Graphics</summary>
+            <div class="layer-list">
+              <label for="quality">Quality preset
+                <select id="quality">
+                  <option value="low">Low</option>
+                  <option value="medium" selected>Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </label>
+              <hr>
+              <label><input id="imagery" type="checkbox" checked> Aerial imagery</label>
+              <label><input id="vegetation" type="checkbox" checked> LiDAR-informed vegetation</label>
+              <label><input id="trackside" type="checkbox" checked> Illustrative trackside scenery</label>
+              <label><input id="shadows" type="checkbox" checked> Vehicle shadows</label>
             </div>
           </details>
           <details class="popover controls-help">

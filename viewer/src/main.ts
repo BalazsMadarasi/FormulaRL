@@ -1,7 +1,8 @@
-import { Vector3, WebGLRenderer } from 'three';
+import { NeutralToneMapping, PCFShadowMap, Vector3, WebGLRenderer } from 'three';
 import { ViewerCameras, type CameraMode } from './cameras';
 import { lowerSample, makeFrame, readReplay, sampleReplay, type Replay } from './replay';
 import { loadScene } from './scene';
+import { graphicsPresets, type GraphicsPreset } from './scenery';
 import './style.css';
 
 function get<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -80,7 +81,9 @@ async function main() {
   } catch {
     throw new Error('WebGL 2 is unavailable. Enable graphics acceleration in Brave and restart the browser.');
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.65));
+  renderer.toneMapping = NeutralToneMapping;
+  renderer.shadowMap.type = PCFShadowMap;
+  renderer.shadowMap.autoUpdate = false;
   const world = await loadScene();
   const { manifest } = world;
   const play = get<HTMLButtonElement>('play');
@@ -91,6 +94,12 @@ async function main() {
   const terrain = get<HTMLInputElement>('terrain');
   const banking = get<HTMLInputElement>('banked');
   const trajectory = get<HTMLInputElement>('trajectory');
+  const provenance = get<HTMLInputElement>('provenance');
+  const preset = get<HTMLSelectElement>('quality');
+  const imagery = get<HTMLInputElement>('imagery');
+  const vegetation = get<HTMLInputElement>('vegetation');
+  const trackside = get<HTMLInputElement>('trackside');
+  const shadows = get<HTMLInputElement>('shadows');
   const layerOptions = Object.fromEntries(
     ['paint', 'interpolated', 'nominal', 'history', 'elevation'].map((key) => [key, get<HTMLInputElement>(key)]),
   );
@@ -104,6 +113,7 @@ async function main() {
   let time = 0;
   let dirty = true;
   let loadId = 0;
+  let quality: GraphicsPreset = 'medium';
 
   const cameras = new ViewerCameras(canvas, world.bounds, () => {
     const surface = world.roads[Number(banking.checked)].surface;
@@ -131,14 +141,38 @@ async function main() {
 
   function updateLayers() {
     world.hills.visible = terrain.checked;
+    world.terrainLayer.setImagery(imagery.checked);
+    world.canopy.group.visible = terrain.checked && vegetation.checked;
+    world.trackside.visible = terrain.checked && trackside.checked;
+    world.contactShadow.visible = shadows.checked;
+    renderer.shadowMap.enabled = shadows.checked;
+    renderer.shadowMap.needsUpdate = shadows.checked;
     for (const [index, road] of world.roads.entries()) {
       road.group.visible = index === Number(banking.checked);
-      road.surface.material = layerOptions.elevation.checked ? road.height : road.asphalt;
-      for (const [key, layer] of road.layers.entries()) layer.visible = layerOptions[key].checked;
+      road.surface.material = provenance.checked && layerOptions.elevation.checked ? road.height : road.asphalt;
+      if (road.kerbs) road.kerbs.visible = trackside.checked;
+      for (const [key, layer] of road.layers.entries()) layer.visible = provenance.checked && layerOptions[key].checked;
     }
     world.trajectory.visible = trajectory.checked;
-    get('elevation-key').hidden = !layerOptions.elevation.checked;
+    get('elevation-key').hidden = !provenance.checked || !layerOptions.elevation.checked;
+    for (const [key, option] of Object.entries(layerOptions)) {
+      option.disabled = !provenance.checked || (key === 'history' && !manifest.historicalEvidence);
+    }
     dirty = true;
+  }
+
+  function applyQuality() {
+    quality = preset.value as GraphicsPreset;
+    const settings = graphicsPresets[quality];
+    renderer.setPixelRatio(settings.pixelRatio);
+    const anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), settings.anisotropy);
+    for (const texture of [world.photo, world.asphaltMap]) {
+      if (!texture) continue;
+      texture.anisotropy = anisotropy;
+      texture.needsUpdate = true;
+    }
+    shadows.checked = settings.shadows;
+    updateLayers();
   }
 
   function setPlaying(next: boolean) {
@@ -216,7 +250,8 @@ async function main() {
   function updateReplayFrame() {
     if (!replay) return;
     sampleReplay(replay, time, frame);
-    world.updateCar(frame, cameras.mode === 'cockpit');
+    world.updateCar(frame);
+    renderer.shadowMap.needsUpdate = shadows.checked;
     world.finish.visible = replay.outcome !== 'unreported' && (trajectory.checked || time >= replay.duration);
     seek.value = String(time);
     seek.setAttribute('aria-valuetext', timecode(time));
@@ -256,7 +291,9 @@ async function main() {
     cameras.chaseDistance = distance.valueAsNumber;
     get('chase-value').textContent = `${cameras.chaseDistance} m`;
   };
-  for (const input of [banking, terrain, trajectory, ...Object.values(layerOptions)]) input.onchange = updateLayers;
+  for (const input of [banking, terrain, trajectory, provenance, imagery, vegetation, trackside, shadows,
+    ...Object.values(layerOptions)]) input.onchange = updateLayers;
+  preset.onchange = applyQuality;
   play.onclick = togglePlay;
   seek.oninput = () => { setPlaying(false); jump(seek.valueAsNumber); };
   get('restart').onclick = () => jump(0);
@@ -321,21 +358,24 @@ async function main() {
     }
   }
   replayFile.disabled = false;
-  layerOptions.history.disabled = !manifest.historicalEvidence;
   terrain.disabled = !manifest.terrain.tiles.length;
   if (terrain.disabled) terrain.checked = false;
+  imagery.disabled = !world.photo;
+  vegetation.disabled = !world.canopy.count;
+  trackside.disabled = !world.trackside.children.length && !world.roads.some((road) => road.kerbs);
+  for (const input of [imagery, vegetation, trackside]) if (input.disabled) input.checked = false;
   get('track-length').textContent = `${(manifest.length / 1000).toFixed(3)} km`;
   get('elevation-key').textContent = `${(world.elevation[0] + manifest.origin[2]).toFixed(1)}–${(world.elevation[1] + manifest.origin[2]).toFixed(1)} m telemetry-local`;
-  get('terrain-note').textContent = manifest.terrain.status;
+  get('terrain-note').textContent = [manifest.terrain.status, ...world.sceneryWarnings].join(' · ');
   if (!terrain.disabled) {
     const attribution = document.createElement('a');
     attribution.href = 'https://geoportail.wallonie.be/catalogue/a004e570-99d6-4fe5-b83d-49b774409278.html';
-    attribution.textContent = 'SPW · CC BY 4.0';
+    attribution.textContent = 'Data © Service public de Wallonie · CC BY 4.0';
     attribution.target = '_blank';
     attribution.rel = 'noopener';
     get('terrain-note').append(' · ', attribution);
   }
-  updateLayers();
+  applyQuality();
   updateCameraUI();
   minimap();
   sceneStatus.hidden = true;
@@ -356,6 +396,8 @@ async function main() {
       dirty = false;
     }
     cameras.update(Math.min(elapsed, 0.08), replay ? frame : null);
+    world.sky.position.copy(cameras.camera.position);
+    world.canopy.update(cameras.camera.position, quality);
     renderer.render(world.scene, cameras.camera);
     if (++count && now - windowStart >= 1000) {
       get('frames').textContent = `${((now - windowStart) / count).toFixed(1)} ms/frame`;

@@ -22,6 +22,7 @@ interface Sample {
   time: number;
   pose: { position: Vector3; rotation: Quaternion } | null;
   values: Values;
+  distance: number;
 }
 
 export interface Replay {
@@ -39,6 +40,7 @@ export interface ReplayFrame {
   rotation: Quaternion;
   values: Values;
   hasPose: boolean;
+  distance: number;
 }
 
 function csvRows(csv: string): string[][] {
@@ -146,7 +148,7 @@ export function readReplay(
     if (!samples.length && !pose) throw new Error('The replay needs a valid initial surface pose.');
     const last = samples.at(-1);
     if (last && time === last.time) samples.pop();
-    samples.push({ time, pose: pose ?? (last?.time === time ? last.pose : null), values });
+    samples.push({ time, pose: pose ?? (last?.time === time ? last.pose : null), values, distance: 0 });
     const rowOutcome = value('outcome');
     if (rowOutcome || [value('terminated'), value('truncated')].some((v) => v.toLowerCase() === 'true')) {
       outcome = rowOutcome || (value('truncated').toLowerCase() === 'true' ? 'truncated' : 'terminated');
@@ -155,7 +157,19 @@ export function readReplay(
     }
   }
   const start = samples[0].time;
-  for (const sample of samples) sample.time -= start;
+  const movement = new Vector3();
+  const forward = new Vector3();
+  let distance = 0;
+  for (const [i, sample] of samples.entries()) {
+    sample.time -= start;
+    const previous = samples[i - 1]?.pose;
+    if (previous && sample.pose) {
+      movement.subVectors(sample.pose.position, previous.position);
+      forward.set(0, 0, -1).applyQuaternion(previous.rotation);
+      distance += movement.dot(forward);
+    }
+    sample.distance = distance;
+  }
   return {
     name, samples, duration: samples.at(-1)!.time, lapTime,
     outcome: outcome || 'unreported', detail,
@@ -180,6 +194,7 @@ export function sampleReplay(replay: Replay, time: number, frame: ReplayFrame): 
   const b = replay.samples[index + 1];
   const fraction = b ? Math.max(0, (time - a.time) / (b.time - a.time)) : 0;
   frame.hasPose = a.pose !== null;
+  frame.distance = a.distance + (b ? (b.distance - a.distance) * fraction : 0);
   let poseIndex = index;
   while (poseIndex > 0 && !replay.samples[poseIndex].pose) poseIndex--;
   const pose = replay.samples[poseIndex].pose!;
@@ -200,6 +215,6 @@ export function makeFrame(): ReplayFrame {
   return {
     position: new Vector3(), rotation: new Quaternion(),
     values: Object.fromEntries(channels.map((channel) => [channel, null])) as Values,
-    hasPose: false,
+    hasPose: false, distance: 0,
   };
 }
