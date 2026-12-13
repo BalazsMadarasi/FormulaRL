@@ -1,0 +1,491 @@
+"""Collect Spa expert demonstrations or corrective labels from a learned policy."""
+
+import argparse
+import json
+import os
+import platform
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict
+from hashlib import file_digest
+from multiprocessing import get_context
+from pathlib import Path
+from time import perf_counter
+from typing import Any
+
+import gymnasium
+import numpy as np
+
+from formularl.demonstrations import (
+    ACTION_SCHEMA,
+    DemonstrationCase,
+    ExpertNoise,
+    Learner,
+    collect_episode,
+    summarize_coverage,
+)
+from formularl.driving_env import CONTROL_DT_S, PHYSICS_DT_S, SPA_OBSERVATION_FIELDS
+from formularl.spa_controller import (
+    MIN_PLAN_SPEED_MPS,
+    PROFILE_SPACING_M,
+    SpaController,
+)
+from formularl.spa_track import SpaTrack
+from formularl.track_controller import (
+    ACCEL_LIMIT_MPS2,
+    BRAKING_LIMIT_MPS2,
+    LATERAL_ACCEL_LIMIT_MPS2,
+    LATERAL_CAPACITY_FRACTION,
+)
+from formularl.training_config import (
+    ROOT,
+    load_config,
+    make_driving_env,
+    profile_path,
+    spa_geometry_path,
+)
+from formularl.vehicle_dynamics import MIN_DYNAMIC_SPEED_MPS
+from scripts.benchmark_driving_env import peak_working_set_mib
+
+DEFAULT_CONFIG = Path("configs/training/spa_initial.toml")
+DIFFICULT_STATIONS_M = (0.0, 900.0, 1900.0, 2873.0, 3870.0, 4900.0, 5850.0, 6700.0)
+Collection = tuple[dict[str, Any], dict[str, np.ndarray]]
+
+
+def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
+    seed = args.seed
+    rng = np.random.default_rng(seed)
+    cases = [DemonstrationCase("default", seed, "train", {})] if args.laps else []
+    holdout = args.learner is None and not args.train_only
+    for i in range(1, args.laps):
+        split = "validation" if holdout and i % 4 == 3 else "train"
+        options = {
+            "randomize_station": True,
+            "randomize": True,
+            "speed_mps": float(rng.uniform(12.0, 24.0)),
+        }
+        cases.append(DemonstrationCase(f"random-lap-{i:02}", seed + i, split, options))
+    for i, station in enumerate(args.focus_stations):
+        for j in range(args.sections_per_station):
+            case_seed = seed + 100 + i * args.sections_per_station + j
+            split = "validation" if holdout and j == 2 else "train"
+            options = {
+                "start_station_m": station - float(rng.uniform(110.0, 270.0)),
+                "section_length_m": args.section_length_m,
+                "lateral_offset_m": float(
+                    rng.choice([-1, 1]) * rng.uniform(0.35, 1.15)
+                ),
+                "heading_error_rad": float(rng.uniform(-0.075, 0.075)),
+                "speed_mps": float(
+                    rng.uniform(
+                        args.section_min_start_speed_mps,
+                        args.section_max_start_speed_mps,
+                    )
+                ),
+            }
+            cases.append(
+                DemonstrationCase(f"section-{i:02}-{j:02}", case_seed, split, options)
+            )
+    if args.compare_expert_ceiling:
+        options = {
+            "start_station_m": args.ceiling_probe_start_m,
+            "section_length_m": 1000.0,
+        }
+        for i, ceiling in enumerate((50.0, 47.5)):
+            cases.append(
+                DemonstrationCase(
+                    f"ceiling-{ceiling:g}", seed + 10000 + i, "probe", options, ceiling
+                )
+            )
+    return cases
+
+
+class RolloutWorker:
+    def __init__(self, args: argparse.Namespace):
+        config = load_config(args.config)
+        self.env = make_driving_env(config, evaluation=True)
+        if not isinstance(self.env.track, SpaTrack):
+            raise TypeError("Expert demonstration collection requires Spa geometry.")
+        self.controllers: dict[float, SpaController] = {}
+        self.expert_probability = args.expert_probability
+        self.takeover_clearance_m = args.takeover_clearance_m
+        self.takeover_speed_mps = args.takeover_speed_mps
+        self.takeover_steps = args.takeover_steps
+        self.noise = args.noise
+        self.learner: Learner | None = None
+        if args.learner is not None:
+            import torch
+
+            from formularl.training import load_policy
+
+            torch.set_num_threads(1)
+            model, norm, manifest = load_policy(args.learner, device="cpu")
+            if (
+                manifest["observation_schema"] != self.env.observation_schema
+                or manifest["run_metadata"]["simulation_geometry_sha256"]
+                != self.env.track.geometry_sha256
+                or manifest["config"]["vehicle_profile"] != config.vehicle_profile
+            ):
+                raise ValueError(
+                    "The learner checkpoint does not match the demonstration simulator."
+                )
+
+            def predict(observation: np.ndarray) -> np.ndarray:
+                if norm is not None:
+                    observation = norm.normalize_obs(observation)
+                return model.predict(observation, deterministic=True)[0]
+
+            self.learner = predict
+
+    def __call__(self, case: DemonstrationCase) -> Collection:
+        ceiling = case.expert_speed_ceiling_mps
+        if ceiling not in self.controllers:
+            self.controllers[ceiling] = SpaController(
+                self.env.track,
+                self.env.parameters,
+                self.env.road,
+                speed_ceiling_mps=ceiling,
+            )
+        summary, rows = collect_episode(
+            self.env,
+            self.controllers[ceiling],
+            case,
+            learner=self.learner,
+            expert_probability=self.expert_probability,
+            takeover_clearance_m=self.takeover_clearance_m,
+            takeover_speed_mps=self.takeover_speed_mps,
+            takeover_steps=self.takeover_steps,
+            noise=self.noise,
+        )
+        summary["peak_worker_working_set_mib"] = peak_working_set_mib()
+        return summary, rows
+
+
+_worker: RolloutWorker | None = None
+
+
+def _initialize_worker(args: argparse.Namespace) -> None:
+    global _worker
+    _worker = RolloutWorker(args)
+
+
+def _collect(case: DemonstrationCase) -> Collection:
+    assert _worker is not None
+    return _worker(case)
+
+
+def _fingerprint(path: Path) -> dict[str, str]:
+    path = path.resolve()
+    with path.open("rb") as stream:
+        checksum = file_digest(stream, "sha256").hexdigest()
+    location = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+    return {"path": location.as_posix(), "sha256": checksum}
+
+
+def write_dataset(
+    args: argparse.Namespace,
+    results: list[Collection],
+    wall_s: float,
+) -> dict[str, Any]:
+    episodes, rollouts = zip(*results, strict=True)
+    rows = {name: np.concatenate([r[name] for r in rollouts]) for name in rollouts[0]}
+    rows["episode_id"] = np.repeat(
+        np.arange(len(episodes), dtype=np.int32),
+        [episode["decisions"] for episode in episodes],
+    )
+    for i, episode in enumerate(episodes):
+        episode["episode_id"] = i
+    dataset = args.output_dir / "decisions.npz"
+    np.savez_compressed(dataset, **rows)
+
+    config = load_config(args.config)
+    geometry = spa_geometry_path(config)
+    track = SpaTrack.load(geometry)
+    argv = [
+        "-m",
+        "scripts.generate_demonstrations",
+        "--config",
+        str(args.config),
+        "--output-dir",
+        str(args.output_dir),
+        "--seed",
+        str(args.seed),
+        "--workers",
+        str(args.workers),
+        "--laps",
+        str(args.laps),
+        "--section-length-m",
+        str(args.section_length_m),
+        "--section-min-start-speed-mps",
+        str(args.section_min_start_speed_mps),
+        "--section-max-start-speed-mps",
+        str(args.section_max_start_speed_mps),
+        "--sections-per-station",
+        str(args.sections_per_station),
+        "--focus-stations",
+        *map(str, args.focus_stations),
+    ]
+    if args.compare_expert_ceiling:
+        argv.extend(
+            (
+                "--compare-expert-ceiling",
+                "--ceiling-probe-start-m",
+                str(args.ceiling_probe_start_m),
+            )
+        )
+    if args.learner is not None:
+        argv.extend(
+            (
+                "--learner",
+                str(args.learner),
+                "--expert-probability",
+                str(args.expert_probability),
+            )
+        )
+    if args.takeover_clearance_m is not None:
+        argv.extend(("--takeover-clearance-m", str(args.takeover_clearance_m)))
+    if args.takeover_speed_mps is not None:
+        argv.extend(("--takeover-speed-mps", str(args.takeover_speed_mps)))
+    if args.takeover_steps is not None:
+        argv.extend(("--takeover-steps", str(args.takeover_steps)))
+    if args.train_only:
+        argv.append("--train-only")
+    if args.noise is not None:
+        argv.extend(
+            (
+                "--steering-noise",
+                str(args.noise.steering),
+                "--pedal-noise",
+                str(args.noise.pedal),
+                "--noise-min-steps",
+                str(args.noise.minimum_steps),
+                "--noise-max-steps",
+                str(args.noise.maximum_steps),
+            )
+        )
+    command = " ".join(
+        [
+            r".\.venv\Scripts\python.exe",
+            *("'" + a.replace("'", "''") + "'" for a in argv),
+        ]
+    )
+    manifest = {
+        "schema_version": 1,
+        "observation_schema": config.observation_schema,
+        "observation_fields": SPA_OBSERVATION_FIELDS,
+        "action_schema": ACTION_SCHEMA,
+        "action_fields": ("normalized_steering", "signed_throttle_and_brake"),
+        "control_interval_s": CONTROL_DT_S,
+        "physics_interval_s": PHYSICS_DT_S,
+        "time_limit_s": config.time_limit_s,
+        "collection_mode": "expert" if args.learner is None else "corrective",
+        "expert_action_noise": None
+        if args.noise is None
+        else {
+            **asdict(args.noise),
+            "distribution": "independent uniform channels held over uniformly sampled blocks",
+            "seed_sequence": "[episode_seed, 17]",
+        },
+        "expert_settings": {
+            "type": "formularl.spa_controller.SpaController",
+            "speed_ceiling_mps_per_episode": True,
+            "acceleration_limit_mps2": ACCEL_LIMIT_MPS2,
+            "braking_limit_mps2": BRAKING_LIMIT_MPS2,
+            "lateral_acceleration_limit_mps2": LATERAL_ACCEL_LIMIT_MPS2,
+            "lateral_capacity_fraction": LATERAL_CAPACITY_FRACTION,
+            "plan_spacing_m": PROFILE_SPACING_M,
+            "plan_minimum_speed_mps": MIN_PLAN_SPEED_MPS,
+        },
+        "mixing": {
+            "expert_execution_probability_per_step": 1.0
+            if args.learner is None
+            else args.expert_probability,
+            "takeover_below_clearance_m": args.takeover_clearance_m,
+            "takeover_below_forward_speed_mps": args.takeover_speed_mps,
+            "takeover_steps": args.takeover_steps,
+            "takeover_until_episode_end": args.takeover_steps is None
+            and (
+                args.takeover_clearance_m is not None
+                or args.takeover_speed_mps is not None
+            ),
+            "mixing_seed_sequence": "[episode_seed, 17]",
+        },
+        "learner_checkpoint": None
+        if args.learner is None
+        else [
+            _fingerprint(args.learner / name)
+            for name in ("manifest.json", "model.zip", "normalization.pkl")
+            if (args.learner / name).is_file()
+        ],
+        "geometry": _fingerprint(geometry),
+        "track_length_m": track.length_m,
+        "vehicle_profile": _fingerprint(profile_path(config.vehicle_profile)),
+        "environment_config": _fingerprint(args.config),
+        "sources": [
+            _fingerprint(ROOT / name)
+            for name in (
+                "formularl/driving_env.py",
+                "formularl/spa_controller.py",
+                "formularl/demonstrations.py",
+                "scripts/generate_demonstrations.py",
+            )
+        ],
+        "dataset": _fingerprint(dataset),
+        "regeneration_arguments": argv,
+        "regeneration_command_powershell": command,
+        "collection_seed": args.seed,
+        "collection_workers": args.workers,
+        "collection_wall_s": wall_s,
+        "working_set_per_worker_mib": max(
+            (
+                e["peak_worker_working_set_mib"]
+                for e in episodes
+                if e["peak_worker_working_set_mib"] is not None
+            ),
+            default=None,
+        ),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "gymnasium": gymnasium.__version__,
+        "outcomes": dict(Counter(e["outcome"] for e in episodes)),
+        "episodes": episodes,
+        "coverage": {
+            split: summarize_coverage(rows, track.length_m, mask)
+            for split, mask in (
+                ("all", np.ones(len(rows["episode_id"]), dtype=bool)),
+                ("train", rows["train_mask"]),
+                ("validation", rows["validation_mask"]),
+            )
+        },
+    }
+    (args.output_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
+    return manifest
+
+
+def _record_result(result: Collection) -> None:
+    metadata, _ = result
+    print(
+        f"{metadata['name']}: {metadata['outcome']} after {metadata['decisions']} decisions "
+        f"({metadata['wall_s']:.1f} s wall, expert fraction {metadata['expert_execution_fraction']:.1%})",
+        flush=True,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=1707)
+    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--laps", type=int, default=12)
+    parser.add_argument("--section-length-m", type=float, default=450.0)
+    parser.add_argument("--section-min-start-speed-mps", type=float, default=12.0)
+    parser.add_argument("--section-max-start-speed-mps", type=float, default=25.0)
+    parser.add_argument("--sections-per-station", type=int, default=3)
+    parser.add_argument(
+        "--focus-stations", type=float, nargs="+", default=DIFFICULT_STATIONS_M
+    )
+    parser.add_argument("--compare-expert-ceiling", action="store_true")
+    parser.add_argument("--ceiling-probe-start-m", type=float, default=2450.0)
+    parser.add_argument("--learner", type=Path)
+    parser.add_argument(
+        "--train-only",
+        action="store_true",
+        help="Use successful demonstrations for training and preserve the original validation partition.",
+    )
+    parser.add_argument("--steering-noise", type=float, default=0.0)
+    parser.add_argument("--pedal-noise", type=float, default=0.0)
+    parser.add_argument("--noise-min-steps", type=int, default=5)
+    parser.add_argument("--noise-max-steps", type=int, default=15)
+    parser.add_argument("--expert-probability", type=float, default=0.0)
+    parser.add_argument("--takeover-clearance-m", type=float)
+    parser.add_argument("--takeover-speed-mps", type=float)
+    parser.add_argument(
+        "--takeover-steps",
+        type=int,
+        help="Return control to the learner after this many expert decisions.",
+    )
+    args = parser.parse_args()
+    if (
+        args.workers < 1
+        or args.laps < 0
+        or args.sections_per_station < 0
+        or args.seed < 0
+    ):
+        parser.error(
+            "Require positive workers and nonnegative laps, sections per station and seed."
+        )
+    if not 0 <= args.expert_probability <= 1:
+        parser.error("Expert mixing probability must be between zero and one.")
+    if not (
+        MIN_DYNAMIC_SPEED_MPS
+        <= args.section_min_start_speed_mps
+        <= args.section_max_start_speed_mps
+        and np.isfinite(args.section_max_start_speed_mps)
+    ):
+        parser.error(
+            "Section start speeds must be ordered within the moving-start domain."
+        )
+    takeover_condition = (
+        args.takeover_clearance_m is not None or args.takeover_speed_mps is not None
+    )
+    if args.learner is None and (args.expert_probability or takeover_condition):
+        parser.error("Mixing and takeover options require a learner checkpoint.")
+    if args.takeover_steps is not None and (
+        not takeover_condition or args.takeover_steps < 1
+    ):
+        parser.error(
+            "Bounded takeover requires a threshold and a positive decision count."
+        )
+    if args.learner is not None and args.compare_expert_ceiling:
+        parser.error("The expert ceiling comparison requires expert-only collection.")
+    args.noise = None
+    if args.steering_noise or args.pedal_noise:
+        if args.learner is not None or args.compare_expert_ceiling:
+            parser.error(
+                "Collect noisy expert actions separately from learner rollouts and speed probes."
+            )
+        args.noise = ExpertNoise(
+            args.steering_noise,
+            args.pedal_noise,
+            args.noise_min_steps,
+            args.noise_max_steps,
+        )
+    for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(variable, "1")
+
+    cases = scenarios(args)
+    if not cases:
+        parser.error("Select at least one full lap, section or ceiling probe.")
+    args.output_dir.mkdir(parents=True, exist_ok=False)
+    results = []
+    started = perf_counter()
+    if args.workers == 1:
+        worker = RolloutWorker(args)
+        for case in cases:
+            result = worker(case)
+            _record_result(result)
+            results.append(result)
+        worker.env.close()
+    else:
+        with ProcessPoolExecutor(
+            args.workers,
+            mp_context=get_context("spawn"),
+            initializer=_initialize_worker,
+            initargs=(args,),
+        ) as pool:
+            for result in pool.map(_collect, cases):
+                _record_result(result)
+                results.append(result)
+    manifest = write_dataset(args, results, perf_counter() - started)
+    print(
+        f"Saved {manifest['coverage']['all']['decisions']} decisions to {args.output_dir} "
+        f"in {manifest['collection_wall_s']:.1f} s."
+    )
+
+
+if __name__ == "__main__":
+    main()

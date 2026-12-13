@@ -1,0 +1,400 @@
+"""Supervised training of a standard SB3 PPO actor from driving demonstrations."""
+
+import hashlib
+import json
+from contextlib import ExitStack
+from dataclasses import replace
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+import torch
+from numpy.typing import NDArray
+from stable_baselines3 import PPO
+from stable_baselines3.common.distributions import DiagGaussianDistribution
+from stable_baselines3.common.vec_env import VecNormalize
+from torch.utils.tensorboard import SummaryWriter
+
+from formularl.demonstrations import ACTION_SCHEMA
+from formularl.driving_env import SPA_OBSERVATION_FIELDS
+from formularl.training import (
+    _json_write,
+    configure_torch,
+    copy_ppo_actor,
+    load_policy,
+    make_model,
+    make_vec_env,
+    run_metadata,
+    save_checkpoint,
+)
+from formularl.training_config import TrainingConfig, profile_path, spa_geometry_path
+
+EPISODE_CONTEXT = tuple(
+    SPA_OBSERVATION_FIELDS.index(field) for field in ("lap_progress", "time_remaining")
+)
+# Near-perfect expert traces can make the observation transform clip modest
+# recovery deviations. These standard deviations use the units of spa-v1.
+RECOVERY_STD_FLOORS = {
+    "lateral_speed": 0.04,
+    "yaw_rate": 0.08,
+    "steering": 0.045,
+    "lateral_offset": 0.12,
+    "heading_error_sin": 0.035,
+    "heading_error_cos": 0.01,
+    "left_clearance": 0.12,
+    "right_clearance": 0.12,
+}
+
+
+def _read_dataset(path: Path, config: TrainingConfig) -> tuple[dict, list[NDArray]]:
+    manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+    archive_path = path / "decisions.npz"
+    expected_hashes = {
+        "dataset": archive_path,
+        "geometry": spa_geometry_path(config),
+        "vehicle_profile": profile_path(config.vehicle_profile),
+    }
+    actual_hashes = {}
+    for key, file in expected_hashes.items():
+        with file.open("rb") as stream:
+            actual_hashes[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if (
+        manifest.get("schema_version") != 1
+        or manifest.get("observation_schema") != config.observation_schema
+        or manifest.get("action_schema") != ACTION_SCHEMA
+        or any(manifest[key]["sha256"] != value for key, value in actual_hashes.items())
+    ):
+        raise ValueError(f"Schema or fingerprint mismatch in {path}.")
+    with np.load(archive_path, allow_pickle=False) as archive:
+        observations = archive["observations"]
+        actions = archive["expert_actions"]
+        episode = archive["episode_id"]
+        training = archive["train_mask"]
+        validation = archive["validation_mask"]
+    rows = len(observations)
+    if (
+        observations.shape != (rows, len(SPA_OBSERVATION_FIELDS))
+        or actions.shape != (rows, 2)
+        or observations.dtype != np.float32
+        or actions.dtype != np.float32
+        or not np.isfinite(observations).all()
+        or not np.isfinite(actions).all()
+        or (np.abs(actions) > 1).any()
+        or episode.shape != (rows,)
+        or training.shape != (rows,)
+        or validation.shape != (rows,)
+        or training.dtype != np.bool_
+        or validation.dtype != np.bool_
+        or np.intersect1d(episode[training], episode[validation]).size
+        or not training.any()
+    ):
+        raise ValueError(
+            f"Invalid observations, actions or episode split in {archive_path}."
+        )
+    return manifest, [
+        observations[training],
+        actions[training],
+        observations[validation],
+        actions[validation],
+    ]
+
+
+def _action_loss(mean: torch.Tensor, expert: torch.Tensor) -> torch.Tensor:
+    # Steering has a much smaller usable range than the pedal. Extra weight keeps
+    # larger steering demands and the relatively infrequent brake labels visible.
+    steer, pedal = expert.unbind(dim=1)
+    steer_error, pedal_error = (mean - expert).unbind(dim=1)
+    return (
+        (1 + (steer.abs() / 0.12).clamp(max=2)) * (steer_error / 0.08).square()
+        + (1 + 2 * (-pedal / 0.20).clamp(min=0, max=1)) * (pedal_error / 0.45).square()
+    ).mean()
+
+
+@torch.no_grad()
+def _metrics(model: PPO, observations: torch.Tensor, expert: torch.Tensor) -> dict:
+    mean = torch.cat(
+        [
+            model.policy.get_distribution(batch).mode()
+            for batch in observations.split(8192)
+        ]
+    )
+    loss = _action_loss(mean, expert)
+    errors = mean.clamp(-1, 1) - expert
+    steer = errors[:, 0]
+    pedal = errors[:, 1]
+    brakes = expert[:, 1] < -0.05
+    return {
+        "weighted_mse": float(loss),
+        "steering_mae": float(steer.abs().mean()),
+        "steering_bias": float(steer.mean()),
+        "steering_rmse": float(steer.square().mean().sqrt()),
+        "steering_abs_p95": float(torch.quantile(steer.abs(), 0.95)),
+        "pedal_mae": float(pedal.abs().mean()),
+        "pedal_rmse": float(pedal.square().mean().sqrt()),
+        "braking_pedal_mae": float(pedal[brakes].abs().mean())
+        if brakes.any()
+        else None,
+        "steering_saturation": float((mean[:, 0].abs() >= 1).float().mean()),
+        "pedal_saturation": float((mean[:, 1].abs() >= 1).float().mean()),
+    }
+
+
+def fit_actor(
+    config: TrainingConfig,
+    datasets: list[Path],
+    *,
+    epochs: int = 150,
+    patience: int = 25,
+    batch_size: int = 512,
+    learning_rate: float = 0.001,
+    initialize_actor: Path | None = None,
+    corrective_weight: float = 1,
+    recovery_normalization: bool = False,
+    checkpoint_every: int = 0,
+) -> dict:
+    """Fit Gaussian means, retaining standard PPO prediction and bundle semantics."""
+    if (
+        config.circuit != "spa"
+        or config.algorithm != "ppo"
+        or not config.normalize_observations
+        or config.normalize_rewards
+        or not datasets
+        or min(epochs, patience, batch_size) < 1
+        or not 0 < learning_rate <= 1
+        or not 0 < corrective_weight <= 10
+        or (initialize_actor is not None and recovery_normalization)
+        or checkpoint_every < 0
+    ):
+        raise ValueError("Use normalized Spa PPO, data and valid supervised settings.")
+    started = perf_counter()
+    loaded = [_read_dataset(path, config) for path in datasets]
+    train_obs = np.concatenate([data[0] for _, data in loaded])
+    train_actions = np.concatenate([data[1] for _, data in loaded])
+    val_obs, val_actions = loaded[0][1][2:]
+    if not len(val_obs) or any(len(data[2]) for _, data in loaded[1:]):
+        raise ValueError("The first dataset must supply the fixed validation episodes.")
+    output = Path(config.output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise FileExistsError(f"Use a new empty run directory: {output}")
+    (output / ".gitignore").write_text("*\n", encoding="utf-8")
+    (output / "checkpoints").mkdir()
+    device = configure_torch(config)
+    config = replace(config, device=device, n_envs=1, vec_env="dummy")
+    metadata = run_metadata(config, device)
+    metadata["imitation"] = {
+        "datasets": [
+            {
+                "path": str(path),
+                "manifest_sha256": hashlib.sha256(
+                    (path / "manifest.json").read_bytes()
+                ).hexdigest(),
+                "training_decisions": len(data[0]),
+                "validation_decisions": len(data[2]),
+            }
+            for path, (_, data) in zip(datasets, loaded, strict=True)
+        ],
+        "initialize_actor": str(initialize_actor)
+        if initialize_actor is not None
+        else None,
+        "optimizer": "supervised Adam (not exported)",
+        "critic": "fresh SB3 initialization",
+        "loss": "weighted scaled MSE of unsquashed Gaussian means",
+        "masked_observation_fields": [
+            SPA_OBSERVATION_FIELDS[i] for i in EPISODE_CONTEXT
+        ],
+        "training_decisions": len(train_obs),
+        "validation_decisions": len(val_obs),
+        "batch_size": batch_size,
+        "learning_rate": learning_rate,
+        "max_epochs": epochs,
+        "patience": patience,
+        "corrective_weight": corrective_weight,
+        "checkpoint_every": checkpoint_every,
+        "normalization_fit": "aggregate" if recovery_normalization else "expert",
+        "normalization_std_floors": RECOVERY_STD_FLOORS
+        if recovery_normalization
+        else {},
+    }
+    if initialize_actor is not None:
+        metadata["imitation"]["normalization_fit"] = "source checkpoint"
+    _json_write(output / "metadata.json", metadata)
+    with ExitStack() as stack:
+        normalization_path = (
+            initialize_actor / "normalization.pkl"
+            if initialize_actor is not None
+            else None
+        )
+        vector = make_vec_env(config, normalization_path=normalization_path)
+        stack.callback(vector.close)
+        assert isinstance(vector, VecNormalize)
+        if initialize_actor is None:
+            vector.obs_rms.update(
+                train_obs if recovery_normalization else loaded[0][1][0]
+            )
+            if recovery_normalization:
+                for field, floor in RECOVERY_STD_FLOORS.items():
+                    i = SPA_OBSERVATION_FIELDS.index(field)
+                    vector.obs_rms.var[i] = max(vector.obs_rms.var[i], floor**2)
+        vector.training = False
+        vector.norm_reward = False
+        model = make_model(config, vector)
+        assert isinstance(model, PPO)
+        if initialize_actor is not None:
+            previous, norm, previous_manifest = load_policy(
+                initialize_actor, device=device
+            )
+            if norm is not None:
+                stack.callback(norm.close)
+            previous_metadata = previous_manifest["run_metadata"]
+            profile_key = f"configs/{profile_path(config.vehicle_profile).name}"
+            if (
+                not isinstance(previous, PPO)
+                or norm is None
+                or not norm.norm_obs
+                or previous_metadata.get("simulation_geometry_sha256")
+                != metadata["simulation_geometry_sha256"]
+                or previous_metadata["source_sha256"].get(profile_key)
+                != metadata["source_sha256"][profile_key]
+            ):
+                raise ValueError(
+                    "Imitation initialization requires a compatible normalized Spa PPO actor."
+                )
+            copy_ppo_actor(previous, model)
+        policy = model.policy
+        if (
+            not isinstance(policy.action_dist, DiagGaussianDistribution)
+            or policy.squash_output
+        ):
+            raise ValueError("Imitation requires the standard unsquashed PPO Gaussian.")
+        first_layer = policy.mlp_extractor.policy_net[0]
+        with torch.no_grad():
+            first_layer.weight[:, EPISODE_CONTEXT] = 0
+        optimizer = torch.optim.Adam(
+            [
+                *policy.pi_features_extractor.parameters(),
+                *policy.mlp_extractor.policy_net.parameters(),
+                *policy.action_net.parameters(),
+            ],
+            lr=learning_rate,
+        )
+        train_obs = vector.normalize_obs(train_obs)
+        val_obs = vector.normalize_obs(val_obs)
+        train_obs[:, EPISODE_CONTEXT] = 0
+        val_obs[:, EPISODE_CONTEXT] = 0
+        train_x, train_y, val_x, val_y = (
+            torch.as_tensor(values, device=device)
+            for values in (train_obs, train_actions, val_obs, val_actions)
+        )
+        writer = stack.enter_context(SummaryWriter(str(output / "tensorboard")))
+        history = []
+        best_loss = float("inf")
+        best_epoch = steps = 0
+        best_state = None
+        rng = torch.Generator(device=device).manual_seed(config.seed)
+        indices = torch.arange(len(train_x), device=device)
+        base_count = len(loaded[0][1][0])
+        if corrective_weight != 1 and base_count < len(train_x):
+            corrections = torch.arange(base_count, len(train_x), device=device)
+        else:
+            corrections = None
+        if device == "cuda":
+            torch.cuda.reset_peak_memory_stats()
+        training_started = perf_counter()
+        for epoch in range(1, epochs + 1):
+            if corrections is None:
+                order = torch.randperm(len(train_x), device=device, generator=rng)
+            else:
+                corrective_count = round(corrective_weight * len(corrections))
+                cycle = torch.cat(
+                    [
+                        indices[:base_count],
+                        corrections[
+                            torch.randint(
+                                len(corrections),
+                                (corrective_count,),
+                                device=device,
+                                generator=rng,
+                            )
+                        ],
+                    ]
+                )
+                order = cycle[torch.randperm(len(cycle), device=device, generator=rng)]
+            policy.set_training_mode(True)
+            for batch in order.split(batch_size):
+                mean = policy.get_distribution(train_x[batch]).mode()
+                loss = _action_loss(mean, train_y[batch])
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                optimizer.step()
+                steps += 1
+            policy.set_training_mode(False)
+            row = {
+                "epoch": epoch,
+                "optimizer_steps": steps,
+                "train": _metrics(model, train_x, train_y),
+                "validation": _metrics(model, val_x, val_y),
+            }
+            history.append(row)
+            for split in ("train", "validation"):
+                for name, value in row[split].items():
+                    if value is not None:
+                        writer.add_scalar(f"{split}/{name}", value, epoch)
+            score = row["validation"]["weighted_mse"]
+            if not np.isfinite(score):
+                raise FloatingPointError(
+                    "The supervised validation objective is nonfinite."
+                )
+            if score < best_loss:
+                best_loss, best_epoch = score, epoch
+                best_state = {
+                    key: value.detach().clone()
+                    for key, value in policy.state_dict().items()
+                }
+            if epoch == 1 or epoch % 10 == 0:
+                print(
+                    f"Epoch {epoch:>3} | validation loss {score:.5f} | best epoch {best_epoch}",
+                    flush=True,
+                )
+            if checkpoint_every and epoch % checkpoint_every == 0:
+                periodic = output / "checkpoints" / f"bc-periodic-epoch-{epoch:03d}"
+                metadata["imitation"].update(
+                    epoch=epoch, supervised_optimizer_steps=steps
+                )
+                save_checkpoint(
+                    periodic, model, config, metadata, [], kind="bc-periodic"
+                )
+            if epoch - best_epoch >= patience:
+                break
+
+        final = output / "checkpoints" / f"bc-final-epoch-{epoch:03d}"
+        metadata["imitation"].update(epoch=epoch, supervised_optimizer_steps=steps)
+        save_checkpoint(final, model, config, metadata, [], kind="bc-final")
+        policy.load_state_dict(best_state)
+        best = output / "checkpoints" / f"bc-best-epoch-{best_epoch:03d}"
+        metadata["imitation"].update(
+            epoch=best_epoch,
+            supervised_optimizer_steps=history[best_epoch - 1]["optimizer_steps"],
+        )
+        save_checkpoint(best, model, config, metadata, [], kind="bc-best")
+        summary = {
+            "device": device,
+            "train_decisions": len(train_x),
+            "validation_decisions": len(val_x),
+            "epochs": epoch,
+            "best_epoch": best_epoch,
+            "optimizer_steps": steps,
+            "fit_wall_s": perf_counter() - training_started,
+            "wall_s": perf_counter() - started,
+            "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated()
+            if device == "cuda"
+            else None,
+            "normalization_count": vector.obs_rms.count,
+            "best_checkpoint": best.relative_to(output).as_posix(),
+            "final_checkpoint": final.relative_to(output).as_posix(),
+            "best_metrics": history[best_epoch - 1],
+            "final_metrics": history[-1],
+        }
+        _json_write(output / "learning_curves.json", history)
+        _json_write(output / "summary.json", summary)
+        return summary
