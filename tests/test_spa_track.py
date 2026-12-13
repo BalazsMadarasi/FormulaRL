@@ -1,0 +1,141 @@
+"""Periodic Spa track numerics on independently specified fixtures."""
+
+from math import hypot, pi, tan
+
+import numpy as np
+import pytest
+from scipy.interpolate import CubicSpline
+
+from formularl.spa_track import DEFAULT_SPA_GEOMETRY, SpaTrack
+
+
+def _fixture(*, crossing=False):
+    length = 50 * 2 * pi
+    reference_length = length + 1.0
+    station = np.linspace(0, length, 301)
+    angle = station / 50
+    if crossing:
+        x, y = 30 * np.sin(angle), 30 * np.sin(2 * angle)
+    else:
+        x, y = 50 * np.cos(angle), 50 * np.sin(angle)
+    positions = np.c_[x, y, 4 * np.sin(angle)]
+    profiles = np.c_[
+        5.5 + np.cos(angle), -4 + 0.3 * np.sin(angle), 0.08 * np.cos(angle)
+    ]
+    positions[-1], profiles[-1] = positions[0], profiles[0]
+    return SpaTrack(
+        {
+            "xyz_coefficients": np.pad(
+                CubicSpline(station, positions, bc_type="periodic").c.transpose(
+                    1, 2, 0
+                ),
+                ((0, 0), (0, 0), (2, 0)),
+            ),
+            "profile_coefficients": (
+                CubicSpline(station, profiles, bc_type="periodic").c.transpose(1, 2, 0)
+            ),
+            "reference_station_m": np.linspace(0, reference_length, len(station)),
+            "evidence_reference_station_m": np.array([0.0]),
+            "evidence_codes": np.array([[1, 0, 1]], dtype=np.uint8),
+        },
+        {
+            "geometry_sha256": "analytic fixture",
+            "simulation_horizontal_length_m": length,
+            "reference_3d_length_m": reference_length,
+            "max_projection_curvature_inv_m": 0.1 if crossing else 0.021,
+            "min_centerline_station_metric": 0.5,
+        },
+        historical_bank=True,
+    )
+
+
+def test_surface_derivatives_and_seam():
+    track = _fixture()
+    s, l = 22.56, 1.8
+    surface = track.surface(s, l)
+    tx, ty, tz = surface.longitudinal
+    assert surface.on_corridor
+    assert np.dot(surface.longitudinal, surface.normal) == pytest.approx(0, abs=1e-14)
+    assert np.dot(surface.lateral, surface.normal) == pytest.approx(0, abs=1e-14)
+    assert np.linalg.norm(surface.normal) == pytest.approx(1)
+    assert tan(surface.grade_rad) == pytest.approx(tz / hypot(tx, ty))
+    gx, gy, hxx, hxy, hyy = surface.height_derivatives
+
+    def graph(dx, dy):
+        x, y, _ = surface.position
+        p = track.project(
+            x + dx, y + dy, 0, previous_station_m=s, max_station_change_m=1
+        ).position
+        return track.surface(p.frame.station_m, p.lateral_m)
+
+    eps = 1e-3
+    for (dx, dy), expected_g, hess in zip(
+        ((eps, 0), (0, eps)), (gx, gy), ((hxx, hxy), (hxy, hyy)), strict=True
+    ):
+        ahead, behind = graph(dx, dy), graph(-dx, -dy)
+        assert (ahead.position[2] - behind.position[2]) / (2 * eps) == pytest.approx(
+            expected_g, abs=2e-8
+        )
+        assert (
+            (np.array(ahead.height_derivatives[:2]) - behind.height_derivatives[:2])
+            / (2 * eps)
+        ) == pytest.approx(hess, abs=2e-8)
+
+    preview = track.surface_preview(s, (0.0,))[0]
+    centre = track.surface(s)
+    assert preview[:3] == pytest.approx(
+        (
+            tan(centre.grade_rad),
+            centre.normal_curvature(centre.frame.tangent_x, centre.frame.tangent_y),
+            centre.crossfall_slope,
+        )
+    )
+    for lateral in (0, 2):
+        before, after = track.surface(-1e-7, lateral), track.surface(1e-7, lateral)
+        assert before.position == pytest.approx(after.position, abs=3e-7)
+        assert before.normal == pytest.approx(after.normal, abs=1e-7)
+
+
+def test_projection_signed_seam_boundaries_and_branches():
+    track = _fixture()
+    frame = track.frame(-0.2)
+    xy = frame.offset_xy(5.75)
+    p = track.project(
+        *xy, frame.heading_rad, previous_station_m=0.1, max_station_change_m=0.5
+    )
+    assert p.position.unwrapped_station_m == pytest.approx(-0.2, abs=1e-8)
+    assert p.position.lateral_m == pytest.approx(5.75, abs=1e-8)
+    assert p.position.left_clearance_m == pytest.approx(frame.left_limit_m - 5.75)
+    assert p.position.right_clearance_m == pytest.approx(5.75 - frame.right_limit_m)
+    assert p.position.right_clearance_m > p.position.left_clearance_m
+    assert not track.surface(p.position.frame.station_m, 7).on_corridor
+    assert track.simulation_station(track.reference_station(-0.2)) == pytest.approx(
+        track.length_m - 0.2
+    )
+    impossible = track.project(
+        *xy, frame.heading_rad, previous_station_m=4, max_station_change_m=0.1
+    )
+    assert not impossible.valid
+
+    crossing = _fixture(crossing=True)
+    assert crossing.project(0, 0, 0).status == "ambiguous_projection"
+    for s in (0.0, crossing.length_m / 2):
+        local = crossing.project(
+            0, 0, 0, previous_station_m=s + 0.1, max_station_change_m=0.4
+        )
+        assert local.position.unwrapped_station_m == pytest.approx(s, abs=1e-8)
+
+
+@pytest.mark.skipif(
+    not DEFAULT_SPA_GEOMETRY.is_file(), reason="requires the generated Spa geometry"
+)
+def test_generated_spa_provenance_and_conflict():
+    track = SpaTrack.load()
+    manifest = track.manifest
+    s = track.simulation_station(5000)
+    evidence = track.evidence(s)
+    assert evidence.boundary_conflict and evidence.boundary_source == "paint"
+    assert evidence.historical_bank_source == "zero_assumption"
+    assert track.frame(s).left_limit_m > 1.8
+    assert 6940 < track.length_m < 6960
+    assert manifest["query_accuracy"]["projection_station_error_m_max"] < 5e-6

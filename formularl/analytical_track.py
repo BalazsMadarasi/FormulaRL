@@ -4,6 +4,7 @@ from bisect import bisect_right
 from cmath import exp
 from dataclasses import dataclass
 from math import atan2, cos, isfinite, pi, sin, sqrt
+from typing import Protocol
 
 import numpy as np
 from scipy.special import fresnel
@@ -25,6 +26,18 @@ class TrackFrame:
     tangent_y: float
     curvature_inv_m: float
     half_width_m: float
+    left_offset_m: float | None = None
+    right_offset_m: float | None = None
+
+    @property
+    def left_limit_m(self) -> float:
+        return self.half_width_m if self.left_offset_m is None else self.left_offset_m
+
+    @property
+    def right_limit_m(self) -> float:
+        return (
+            -self.half_width_m if self.right_offset_m is None else self.right_offset_m
+        )
 
     @property
     def heading_rad(self) -> float:
@@ -42,11 +55,11 @@ class TrackFrame:
 
     @property
     def left_boundary_xy(self) -> tuple[float, float]:
-        return self.offset_xy(self.half_width_m)
+        return self.offset_xy(self.left_limit_m)
 
     @property
     def right_boundary_xy(self) -> tuple[float, float]:
-        return self.offset_xy(-self.half_width_m)
+        return self.offset_xy(self.right_limit_m)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,15 +73,15 @@ class TrackPosition:
 
     @property
     def left_clearance_m(self) -> float:
-        return self.frame.half_width_m - self.lateral_m
+        return self.frame.left_limit_m - self.lateral_m
 
     @property
     def right_clearance_m(self) -> float:
-        return self.frame.half_width_m + self.lateral_m
+        return self.lateral_m - self.frame.right_limit_m
 
     @property
     def on_track(self) -> bool:
-        return abs(self.lateral_m) <= self.frame.half_width_m
+        return self.frame.right_limit_m <= self.lateral_m <= self.frame.left_limit_m
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +92,31 @@ class Projection:
     @property
     def valid(self) -> bool:
         return self.position is not None
+
+
+class DrivingTrack(Protocol):
+    """Periodic horizontal station and signed normal-coordinate driving queries."""
+
+    name: str
+    length_m: float
+    max_curvature_inv_m: float
+    min_station_metric: float
+
+    def frame(self, station_m: float) -> TrackFrame: ...
+
+    def lookahead_curvatures(
+        self, station_m: float, distances_m: tuple[float, ...]
+    ) -> tuple[float, ...]: ...
+
+    def project(
+        self,
+        x_m: float,
+        y_m: float,
+        heading_rad: float,
+        *,
+        previous_station_m: float | None = None,
+        max_station_change_m: float | None = None,
+    ) -> Projection: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +147,8 @@ class _Section:
 
 class AnalyticalTrack:
     """A convex flat circuit made from one or two matched half turns."""
+
+    min_station_metric = 1.0
 
     def __init__(
         self, name: str, width_m: float, pieces: tuple[tuple[float, float, float], ...]
