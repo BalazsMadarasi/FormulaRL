@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#131816">
+    <link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAY0lEQVR42mMUlZJgoCVgYqAxGLVg1IJRCxgYWPBL77saiCbipL0eUxxNEMIdBEFEufMH1AdUcf5gSqaYTsMUxKqGicjwwSOOS/HABRG1oneAfEBd59PDB4yjzZZRC0YtoL0FAMAHNs/AkQHcAAAAAElFTkSuQmCC">
+    <title>FormulaRL · Spa-Francorchamps</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="FormulaRL viewer home"><span class="race-mark" aria-hidden="true"></span>Formula<span>RL</span></a>
+      <nav class="cameras" aria-label="Camera modes">
+        <button data-camera="orbit" aria-pressed="true" title="Orbit · 1"><kbd>1</kbd> Orbit</button>
+        <button data-camera="flight" aria-pressed="false" title="Free flight · 2"><kbd>2</kbd> Free flight</button>
+        <button data-camera="chase" aria-pressed="false" title="Chase · 3" disabled><kbd>3</kbd> Chase</button>
+        <button data-camera="cockpit" aria-pressed="false" title="Cockpit · 4" disabled><kbd>4</kbd> Cockpit</button>
+      </nav>
+      <div class="top-actions">
+        <button id="reset-camera" title="Overview · R">Overview</button>
+        <button id="hud-toggle" aria-pressed="true" title="Toggle telemetry HUD · H">HUD</button>
+      </div>
+    </header>
+
+    <main>
+      <section id="viewport" aria-label="Interactive 3D circuit">
+        <canvas id="scene" aria-label="3D Spa-Francorchamps circuit"></canvas>
+        <div class="track-title">
+          <div class="location"><span class="flag" aria-hidden="true"></span> BELGIUM <span class="sep">/</span> CIRCUIT VIEWER</div>
+          <h1>Spa-Francorchamps</h1>
+          <div class="track-meta"><span id="track-length">—</span><span class="sep">/</span> Provisional Spa corridor</div>
+        </div>
+        <div class="scene-tools">
+          <details id="layers" class="popover">
+            <summary>Layers</summary>
+            <div class="layer-list">
+              <label><input id="terrain" type="checkbox" checked> Historical DTM</label>
+              <label><input id="banked" type="checkbox"> Historical bank sensitivity</label>
+              <hr>
+              <label><input id="paint" type="checkbox"><i class="swatch paint"></i> Measured paint sections</label>
+              <label><input id="interpolated" type="checkbox"><i class="swatch interpolated"></i> Interpolated sections</label>
+              <label><input id="nominal" type="checkbox"><i class="swatch nominal"></i> Nominal width &amp; transitions</label>
+              <label><input id="history" type="checkbox"><i class="swatch history"></i> 2022 LiDAR surface support</label>
+              <label><input id="trajectory" type="checkbox"><i class="swatch trajectory"></i> Recorded trajectory</label>
+              <label><input id="elevation" type="checkbox"><i class="swatch elevation"></i> Road elevation</label>
+              <p id="elevation-key" hidden></p>
+            </div>
+          </details>
+          <details class="popover controls-help">
+            <summary>Controls</summary>
+            <div class="help-list">
+              <p><b>Orbit</b> Drag to rotate, right-drag to pan, scroll to zoom, double-click to focus.</p>
+              <p><b>Free flight</b> Click to capture mouse. WASD moves, Q descends, E climbs, Shift boosts. Esc releases.</p>
+              <p><b>Replay</b> Space plays or pauses. [ and ] step one sample.</p>
+              <p><b>Shortcuts</b> 1–4 cameras, R overview, H HUD.</p>
+            </div>
+          </details>
+        </div>
+        <div id="flight-control" class="camera-setting" hidden>
+          <button id="lock">Capture mouse</button>
+          <label for="flight-speed">Flight speed</label>
+          <input id="flight-speed" type="range" min="2" max="200" value="35">
+          <output id="flight-value">35 m/s</output>
+        </div>
+        <div id="chase-control" class="camera-setting" hidden>
+          <label for="chase-distance">Follow distance</label>
+          <input id="chase-distance" type="range" min="4" max="35" value="11">
+          <output id="chase-value">11 m</output>
+        </div>
+        <div id="locked-hint" class="locked-hint" hidden>WASD move · Q / E altitude · Shift boost · Esc release</div>
+        <p id="scene-status" role="status">Loading circuit and replay…</p>
+        <div class="scene-footer">
+          <span id="terrain-note"></span>
+          <span id="frames" aria-label="Browser frame time"></span>
+        </div>
+      </section>
+
+      <aside id="hud" aria-label="Replay telemetry">
+        <div class="panel-heading"><h2>Telemetry</h2><span id="outcome" class="outcome">—</span></div>
+        <div class="speed-readout"><strong id="speed">—</strong><span>KM/H</span></div>
+        <div class="lap-stat"><span>Elapsed</span><strong id="elapsed">—</strong></div>
+        <div class="lap-stat"><span>Progress</span><strong id="progress">—</strong></div>
+        <progress id="progress-bar" max="100" value="0" aria-label="Lap progress"></progress>
+        <div class="pedals">
+          <div><label for="throttle-bar">Throttle</label><strong id="throttle">—</strong><progress id="throttle-bar" max="1" value="0"></progress></div>
+          <div><label for="brake-bar">Brake</label><strong id="brake">—</strong><progress id="brake-bar" max="1" value="0"></progress></div>
+        </div>
+        <div class="lap-stat steering"><span>Steering</span><strong id="steering">—</strong></div>
+        <table class="axle">
+          <thead><tr><th scope="col">Axle</th><th scope="col">Front</th><th scope="col">Rear</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Tyre utilization</th><td id="frontUse">—</td><td id="rearUse">—</td></tr>
+            <tr><th id="load-label" scope="row">Normal load</th><td id="frontLoad">—</td><td id="rearLoad">—</td></tr>
+          </tbody>
+        </table>
+        <div class="lap-stat clearance"><span>CG clearance</span><strong id="clearance">—</strong></div>
+        <div class="map-panel">
+          <h3>Circuit map</h3>
+          <canvas id="minimap" width="270" height="140" aria-label="Circuit map with current vehicle position"></canvas>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="transport">
+      <div class="replay-title">
+        <span class="label">RECORDED REPLAY</span>
+        <strong id="replay-name">Loading…</strong>
+        <span id="lap-result"></span>
+      </div>
+      <div class="transport-body">
+        <div class="timeline">
+          <output id="playhead" for="seek">0:00.000</output>
+          <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Replay timeline" disabled>
+          <output id="duration" for="seek">0:00.000</output>
+        </div>
+        <div class="transport-controls">
+          <button id="play" class="play" title="Play or pause · Space" disabled>▶ <span>Play</span></button>
+          <button id="restart" title="Restart" aria-label="Restart" disabled>↺</button>
+          <button id="prev" title="Previous sample · [" aria-label="Previous sample" disabled>‹</button>
+          <button id="next" title="Next sample · ]" aria-label="Next sample" disabled>›</button>
+          <select id="rate" aria-label="Playback speed">
+            <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+          </select>
+        </div>
+      </div>
+      <div class="load-replay">
+        <label class="file-button" for="replay-file">Open replay CSV <span aria-hidden="true">↗</span></label>
+        <input id="replay-file" type="file" accept=".csv,text/csv" disabled>
+        <button id="restore-replay" hidden>Restore default</button>
+      </div>
+      <p id="replay-error" role="alert" hidden></p>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

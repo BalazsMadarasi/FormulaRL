@@ -9,6 +9,11 @@ investigation measures elevation, grade, curvature, and anomaly recovery.
 Dataset preparation packages the three reconstruction laps and three
 held-out validation laps using the same diagnostic methods.
 
+## Spa 3D viewer
+
+Explore the reconstructed Spa circuit and replay recorded simulator laps in
+Brave or another WebGL 2 browser. See the [viewer setup and controls](viewer/README.md).
+
 ## Windows PowerShell setup
 
 Run these commands from the repository root with Python 3.11 or newer. The
