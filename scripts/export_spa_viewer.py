@@ -13,12 +13,23 @@ from scipy.spatial import cKDTree
 from formularl.spa_track import BOUNDARY_SOURCES, DEFAULT_SPA_GEOMETRY, SpaTrack
 
 OUTPUT = Path("viewer/public/data")
+SCENE_SOURCES = Path("cache/independent/spa")
 DEFAULT_REPLAY = DEFAULT_SPA_GEOMETRY.parent / "validation/default.csv"
-DTM = Path("cache/independent/spa")
+DTM = SCENE_SOURCES
 HISTORICAL = Path("outputs/independent/spa/lidar/surface/geometry.csv")
 DTM_OFFSET_M = 0.954  # Historical DNG minus telemetry-local comparison fit.
 DTM_STEP_M = 5.0
 TILE_CELLS = 64
+# Illustrative strips selected at visible kerbs in the September imagery.
+KERB_GEOMETRY_SHA256 = (
+    "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16"
+)
+KERB_STATIONS = (
+    (345, 374, "right"),  # La Source inner apex
+    (1090, 1152, "left"),  # Eau Rouge / Raidillon
+    (1236, 1330, "right"),  # Raidillon climb
+    (2430, 2460, "left"),  # Les Combes
+)
 REPLAY_COLUMNS = [
     "time_s",
     "elapsed_s",
@@ -178,6 +189,7 @@ def terrain_assets(
     stations: np.ndarray,
     origin: np.ndarray,
     dtm_dir: Path,
+    scenery_dir: Path | None,
 ) -> dict:
     from affine import Affine
     from rasterio import band
@@ -247,6 +259,7 @@ def terrain_assets(
     ) * blend
     max_lowering = np.max(lowering, axis=1, initial=0)
     z[valid] -= max_lowering
+    del distances, neighbors, blend, lowering
 
     xyz = np.dstack((xy, z)) - origin
     positions = viewer_axes(xyz)
@@ -307,6 +320,24 @@ def terrain_assets(
                 tile[used].astype("<f4").tofile(stream)
                 mapped.astype("<u4").tofile(stream)
                 triangles += len(faces)
+    scenery = {}
+    if scenery_dir is not None and tiles:
+        from scripts.export_spa_scenery import export_scenery
+
+        scenery = export_scenery(
+            output,
+            scenery_dir,
+            matrix,
+            translation,
+            origin,
+            center,
+            low,
+            high,
+            step,
+            heights,
+            z,
+            width,
+        )
     return {
         "tiles": tiles,
         "triangles": triangles,
@@ -315,6 +346,7 @@ def terrain_assets(
         "step_m": step,
         "dng_minus_local_m": DTM_OFFSET_M,
         "max_visual_lowering_m": float(max_lowering.max(initial=0)),
+        **scenery,
         "status": "Historical DTM · approximate alignment"
         if tiles
         else "No DTM coverage near circuit.",
@@ -364,9 +396,12 @@ def main() -> None:
     parser.add_argument("--geometry", type=Path, default=DEFAULT_SPA_GEOMETRY)
     parser.add_argument("--replay", type=Path, default=DEFAULT_REPLAY)
     parser.add_argument("--dtm-dir", type=Path, default=DTM)
+    parser.add_argument("--scenery-dir", type=Path, default=SCENE_SOURCES)
+    parser.add_argument("--no-scenery", action="store_true")
+    parser.add_argument("--output", type=Path, default=OUTPUT)
     parser.add_argument("--no-terrain", action="store_true")
     args = parser.parse_args()
-    output = OUTPUT
+    output = args.output
     output.mkdir(parents=True, exist_ok=True)
     flat = SpaTrack.load(args.geometry)
     banked = SpaTrack.load(args.geometry, historical_bank=True)
@@ -374,7 +409,24 @@ def main() -> None:
     stations, center = road_assets(output, args.geometry, (flat, banked), origin)
     terrain = {"tiles": [], "status": "Terrain export disabled.", "files": []}
     if not args.no_terrain:
-        terrain = terrain_assets(output, banked, center, stations, origin, args.dtm_dir)
+        terrain = terrain_assets(
+            output,
+            banked,
+            center,
+            stations,
+            origin,
+            args.dtm_dir,
+            None if args.no_scenery else args.scenery_dir,
+        )
+    if terrain.get("imagery") and flat.geometry_sha256 == KERB_GEOMETRY_SHA256:
+        terrain["kerbs"] = [
+            {
+                "first": int(np.searchsorted(stations, start)),
+                "last": int(np.searchsorted(stations, stop) - 1),
+                "side": side,
+            }
+            for start, stop, side in KERB_STATIONS
+        ]
     manifest = {
         "version": 1,
         "origin": origin.tolist(),
