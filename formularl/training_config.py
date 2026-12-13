@@ -11,8 +11,10 @@ from formularl.analytical_track import AnalyticalTrack
 from formularl.driving_env import (
     ANALYTICAL_OBSERVATION_SCHEMA,
     CONTROL_DT_S,
+    REWARD_MODES,
     SPA_OBSERVATION_SCHEMA,
     FormulaDrivingEnv,
+    RewardMode,
 )
 from formularl.vehicle_forces import VehicleParameters
 
@@ -73,7 +75,7 @@ class TrainingConfig:
     normalize_rewards: bool = False
     randomize_starts: bool = True
     evaluation_randomize: bool = True
-    reward_mode: Literal["legacy"] = "legacy"
+    reward_mode: RewardMode = "legacy"
     torch_threads: int = 1
     deterministic: bool = False
     sentry: bool = False
@@ -87,7 +89,7 @@ class TrainingConfig:
             (self.vehicle_profile, PROFILE_FILES, "vehicle_profile"),
             (self.device, ("cpu", "cuda", "auto"), "device"),
             (self.vec_env, ("dummy", "subproc"), "vec_env"),
-            (self.reward_mode, ("legacy",), "reward_mode"),
+            (self.reward_mode, REWARD_MODES, "reward_mode"),
         )
         for value, allowed, name in choices:
             if value not in allowed:
@@ -279,4 +281,5 @@ def make_driving_env(
         time_limit_s=config.time_limit_s,
         start_station_m=config.start_station_m,
         section_length_m=None if evaluation else config.section_length_m,
+        reward_mode=config.reward_mode,
     )

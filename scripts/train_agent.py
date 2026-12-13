@@ -23,7 +23,13 @@ def main() -> None:
     parser.add_argument("--n-envs", type=int)
     parser.add_argument("--vec-env", choices=("dummy", "subproc"))
     parser.add_argument("--circuit", choices=("circle", "representative", "spa"))
-    parser.add_argument("--resume", type=Path, help="Path to a checkpoint directory.")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--resume", type=Path, help="Resume a training checkpoint.")
+    source.add_argument(
+        "--initialize-actor",
+        type=Path,
+        help="Seed a fresh PPO run from a normalized PPO actor.",
+    )
     parser.add_argument("--output-dir")
     parser.add_argument("--sentry", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
@@ -41,13 +47,13 @@ def main() -> None:
         overrides = {
             key: value
             for key, value in vars(args).items()
-            if key not in {"config", "resume"} and value is not None
+            if key not in {"config", "resume", "initialize_actor"} and value is not None
         }
         config = replace(config, **overrides)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.error(str(error))
 
-    result = train(config, resume=args.resume)
+    result = train(config, resume=args.resume, initialize_actor=args.initialize_actor)
     print(
         f"Finished at {result['timesteps']:,} steps and {result['optimization_updates']:,} updates. "
         f"Final checkpoint: {Path(config.output_dir) / result['final_checkpoint']}",

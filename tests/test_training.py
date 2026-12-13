@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -59,3 +60,39 @@ def test_ppo_normalization_checkpoint_and_resume(tmp_path):
     with pytest.raises(ValueError, match="incomplete normalization"):
         read_checkpoint(final)
     assert json.loads((checkpoint / "manifest.json").read_text())["timesteps"] == 24
+
+
+def test_fresh_ppo_actor_initialization_keeps_observation_transform(tmp_path):
+    config = TrainingConfig(
+        timesteps=8,
+        time_limit_s=0.25,
+        output_dir=str(tmp_path / "source"),
+        evaluation_seeds=(2101,),
+        network_arch=(8,),
+        normalize_observations=True,
+        eval_every=0,
+        checkpoint_every=8,
+        ppo=PPOConfig(n_steps=8, batch_size=4, n_epochs=1),
+    )
+    source_result = train(config)
+    source = Path(config.output_dir) / source_result["final_checkpoint"]
+    branch = replace(
+        config,
+        output_dir=str(tmp_path / "branch"),
+        seed=1223,
+        ppo=replace(config.ppo, policy_std=0.015),
+    )
+    result = train(branch, initialize_actor=source)
+    final = Path(branch.output_dir) / result["final_checkpoint"]
+    model, normalization, manifest = load_policy(final)
+    try:
+        initialization = manifest["run_metadata"]["actor_initialization"]
+        assert result["initial_timesteps"] == 0
+        assert result["timesteps_this_invocation"] == 8
+        assert result["optimization_updates_this_invocation"] == 1
+        assert initialization["deterministic_action_max_error"] <= 1e-6
+        assert normalization.training is False
+        assert normalization.obs_rms.count == initialization["observation_count"]
+        assert model.policy.optimizer.state
+    finally:
+        normalization.close()

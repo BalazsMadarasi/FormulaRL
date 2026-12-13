@@ -424,6 +424,147 @@ def _optimizer_steps(model: PPO | SAC) -> int:
     return model._n_updates
 
 
+def save_checkpoint(
+    destination: Path,
+    model: PPO | SAC,
+    config: TrainingConfig,
+    metadata: dict,
+    history: list,
+    *,
+    kind: str,
+) -> None:
+    """Publish a complete checkpoint bundle in one filesystem operation."""
+    _finite_policy(model)
+    if destination.exists():
+        raise FileExistsError(destination)
+    with TemporaryDirectory(prefix=".staging-", dir=destination.parent) as scratch:
+        temporary = Path(scratch) / "bundle"
+        temporary.mkdir()
+        model.save(temporary / "model.zip")
+        normalization = model.get_vec_normalize_env()
+        if normalization is not None:
+            normalization.save(str(temporary / "normalization.pkl"))
+        if isinstance(model, SAC) and config.sac.save_replay_buffer:
+            model.save_replay_buffer(temporary / "replay_buffer.pkl")
+        manifest = {
+            "schema_version": CHECKPOINT_VERSION,
+            "kind": kind,
+            "config": asdict(config),
+            "observation_schema": config.observation_schema,
+            "timesteps": model.num_timesteps,
+            "optimization_updates": model._n_updates,
+            "optimizer_steps_per_network": _optimizer_steps(model),
+            "run_metadata": metadata,
+            "evaluation_history": history,
+            "files": {p.name: p.stat().st_size for p in temporary.iterdir()},
+        }
+        _json_write(temporary / "manifest.json", manifest)
+        temporary.rename(destination)
+
+
+def copy_ppo_actor(source: PPO, target: PPO) -> None:
+    """Copy the deterministic actor and any compatible learned actor features."""
+    if (
+        source.observation_space != target.observation_space
+        or source.action_space != target.action_space
+        or source.policy.net_arch != target.policy.net_arch
+        or type(source.policy) is not type(target.policy)
+        or type(source.policy.action_dist) is not type(target.policy.action_dist)
+        or source.policy.squash_output != target.policy.squash_output
+        or source.policy.activation_fn is not target.policy.activation_fn
+        or type(source.policy.pi_features_extractor)
+        is not type(target.policy.pi_features_extractor)
+    ):
+        raise ValueError("Incompatible PPO actor architecture or action semantics.")
+    for source_module, target_module in (
+        (source.policy.pi_features_extractor, target.policy.pi_features_extractor),
+        (
+            source.policy.mlp_extractor.policy_net,
+            target.policy.mlp_extractor.policy_net,
+        ),
+        (source.policy.action_net, target.policy.action_net),
+    ):
+        target_module.load_state_dict(source_module.state_dict())
+
+
+def _initialize_ppo_actor(model: PPO, config: TrainingConfig, checkpoint: Path) -> dict:
+    source, source_norm, manifest = load_policy(checkpoint, device=str(model.device))
+    try:
+        source_config = config_from_dict(manifest["config"])
+        target_norm = model.get_vec_normalize_env()
+        if (
+            not isinstance(source, PPO)
+            or source_norm is None
+            or target_norm is None
+            or not source_norm.norm_obs
+            or not target_norm.norm_obs
+        ):
+            raise ValueError(
+                "PPO actor initialization requires normalized PPO policies."
+            )
+        profile = profile_path(config.vehicle_profile)
+        if (
+            source_config.circuit != config.circuit
+            or source_config.vehicle_profile != config.vehicle_profile
+            or manifest["run_metadata"]["source_sha256"].get(f"configs/{profile.name}")
+            != hashlib.sha256(profile.read_bytes()).hexdigest()
+        ):
+            raise ValueError(
+                "Source actor uses a different circuit or vehicle profile."
+            )
+        _check_checkpoint_geometry(config, manifest)
+        copy_ppo_actor(source, model)
+        # Compare actual public observations, under both inference transforms.
+        with make_driving_env(config, evaluation=True) as verification:
+            raw = np.stack(
+                [verification.reset(seed=config.seed)[0]]
+                + [
+                    verification.reset(
+                        seed=(config.seed + sample) % 2**32,
+                        options={"randomize": True, "randomize_station": True},
+                    )[0]
+                    for sample in range(1, 32)
+                ]
+            )
+        left = source_norm.normalize_obs(raw)
+        right = target_norm.normalize_obs(raw)
+        np.testing.assert_array_equal(left, right)
+        np.testing.assert_array_equal(
+            source_norm.obs_rms.mean, target_norm.obs_rms.mean
+        )
+        np.testing.assert_array_equal(source_norm.obs_rms.var, target_norm.obs_rms.var)
+        if source_norm.obs_rms.count != target_norm.obs_rms.count:
+            raise ValueError("PPO normalization sample count differs from the source.")
+        source_actions = source.predict(left, deterministic=True)[0]
+        target_actions = model.predict(right, deterministic=True)[0]
+        np.testing.assert_allclose(source_actions, target_actions, atol=1e-6, rtol=0)
+        if model.policy.optimizer.state:
+            raise RuntimeError(
+                "Actor initialization unexpectedly populated the optimizer."
+            )
+        return {
+            "checkpoint": str(checkpoint),
+            "model_sha256": hashlib.sha256(
+                (checkpoint / "model.zip").read_bytes()
+            ).hexdigest(),
+            "normalization_sha256": hashlib.sha256(
+                (checkpoint / "normalization.pkl").read_bytes()
+            ).hexdigest(),
+            "observation_count": target_norm.obs_rms.count,
+            "normalization_frozen": not target_norm.training,
+            "deterministic_action_check_samples": len(raw),
+            "deterministic_action_max_error": float(
+                np.max(np.abs(source_actions - target_actions))
+            ),
+            "critic": "fresh SB3 value network and head",
+            "optimizer": "fresh SB3 optimizer",
+            "exploration_std": config.ppo.policy_std,
+        }
+    finally:
+        if source_norm is not None:
+            source_norm.close()
+
+
 class TrainingCallback(BaseCallback):
     def __init__(
         self,
@@ -595,34 +736,16 @@ class TrainingCallback(BaseCallback):
 
         started = perf_counter()
         with self.monitor.operation("checkpoint"):
-            _finite_policy(self.model)
             checkpoints = self.output / "checkpoints"
             destination = checkpoints / f"{kind}-{self.num_timesteps:012d}"
-            if destination.exists():
-                raise FileExistsError(destination)
-            with TemporaryDirectory(prefix=".staging-", dir=checkpoints) as scratch:
-                temporary = Path(scratch) / "bundle"
-                temporary.mkdir()
-                self.model.save(temporary / "model.zip")
-                normalization = self.model.get_vec_normalize_env()
-                if normalization is not None:
-                    normalization.save(str(temporary / "normalization.pkl"))
-                if isinstance(self.model, SAC) and self.config.sac.save_replay_buffer:
-                    self.model.save_replay_buffer(temporary / "replay_buffer.pkl")
-                manifest = {
-                    "schema_version": CHECKPOINT_VERSION,
-                    "kind": kind,
-                    "config": asdict(self.config),
-                    "observation_schema": self.config.observation_schema,
-                    "timesteps": self.num_timesteps,
-                    "optimization_updates": self.model._n_updates,
-                    "optimizer_steps_per_network": _optimizer_steps(self.model),
-                    "run_metadata": self.metadata,
-                    "evaluation_history": self.history,
-                    "files": {p.name: p.stat().st_size for p in temporary.iterdir()},
-                }
-                _json_write(temporary / "manifest.json", manifest)
-                temporary.rename(destination)
+            save_checkpoint(
+                destination,
+                self.model,
+                self.config,
+                self.metadata,
+                self.history,
+                kind=kind,
+            )
             if self._improved():
                 self.best_checkpoint = destination
                 self.best_score = checkpoint_score(self.history[-1])
@@ -644,13 +767,10 @@ class TrainingCallback(BaseCallback):
 
 
 @contextmanager
-def _training_env(config: TrainingConfig, resume: Path | None, manifest: dict | None):
-    normalization = (
-        resume / "normalization.pkl"
-        if resume and "normalization.pkl" in manifest["files"]
-        else None
+def _training_env(config: TrainingConfig, normalization_path: Path | None):
+    env = TimedDrivingVecEnv(
+        make_vec_env(config, normalization_path=normalization_path)
     )
-    env = TimedDrivingVecEnv(make_vec_env(config, normalization_path=normalization))
     try:
         yield env
     finally:
@@ -699,13 +819,26 @@ def train(
     config: TrainingConfig,
     *,
     resume: Path | None = None,
+    initialize_actor: Path | None = None,
 ) -> dict:
+    if initialize_actor is not None and (
+        resume is not None
+        or config.algorithm != "ppo"
+        or not config.normalize_observations
+        or config.normalize_rewards
+    ):
+        raise ValueError(
+            "Actor initialization starts a new PPO run with observation-only normalization."
+        )
     with operational_monitor(config.sentry) as monitor:
-        return _train(config, resume, monitor)
+        return _train(config, resume, initialize_actor, monitor)
 
 
 def _train(
-    config: TrainingConfig, resume: Path | None, monitor: OperationalMonitor
+    config: TrainingConfig,
+    resume: Path | None,
+    initialize_actor: Path | None,
+    monitor: OperationalMonitor,
 ) -> dict:
     started = perf_counter()
     output = Path(config.output_dir)
@@ -714,6 +847,21 @@ def _train(
         if manifest is not None:
             validate_resume(config, manifest)
             _check_checkpoint_geometry(config, manifest)
+        normalization_path = None
+        if initialize_actor is not None:
+            source_config = config_from_dict(
+                read_checkpoint(initialize_actor)["config"]
+            )
+            if (
+                source_config.algorithm != "ppo"
+                or not source_config.normalize_observations
+            ):
+                raise ValueError(
+                    "The source must be a PPO checkpoint with observation normalization."
+                )
+            normalization_path = initialize_actor / "normalization.pkl"
+        elif manifest is not None and "normalization.pkl" in manifest["files"]:
+            normalization_path = resume / "normalization.pkl"
         initial = 0 if manifest is None else manifest["timesteps"]
         initial_updates = 0 if manifest is None else manifest["optimization_updates"]
         history = [] if manifest is None else manifest["evaluation_history"]
@@ -740,10 +888,17 @@ def _train(
         _json_write(output / "metadata.json", metadata)
         if history:
             _json_write(output / "evaluation.json", history)
-    with _training_env(config, resume, manifest) as env:
+    with _training_env(config, normalization_path) as env:
         with monitor.operation("initialization"):
             if manifest is None:
                 model = make_model(config, env, tensorboard_log=tensorboard)
+                if initialize_actor is not None:
+                    env.venv.training = False
+                    env.venv.norm_reward = False
+                    metadata["actor_initialization"] = _initialize_ppo_actor(
+                        model, config, initialize_actor
+                    )
+                    _json_write(output / "metadata.json", metadata)
             else:
                 model = ALGORITHMS[config.algorithm].load(
                     resume / "model.zip",
