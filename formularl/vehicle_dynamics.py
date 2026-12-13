@@ -1,4 +1,4 @@
-"""Forward-only vehicle models for prescribed, locally planar roads."""
+"""Forward-only vehicle models for constant planes and varying road surfaces."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -6,6 +6,7 @@ from math import atan2, cos, hypot, isfinite, sin, sqrt
 from typing import Generic, Literal, NamedTuple, TypeVar
 
 from formularl.vehicle_forces import (
+    STANDARD_GRAVITY_M_S2,
     AxleForces,
     ContactForces,
     RoadPlane,
@@ -21,6 +22,8 @@ MIN_DYNAMIC_SPEED_MPS = 8.0
 ROLLING_TRANSITION_SPEED_MPS = 0.5
 _FORCE_TOLERANCE_N = 1e-6
 Method = Literal["euler", "rk4"]
+HeightDerivatives = tuple[float, float, float, float, float]
+_Vector3 = tuple[float, float, float]
 
 
 class PointMassState(NamedTuple):
@@ -29,7 +32,11 @@ class PointMassState(NamedTuple):
 
 
 class VehicleState(NamedTuple):
-    """Pose in the road plane and velocities in the rotating body frame."""
+    """Pose in XY and motion in the rotating tangent body frame.
+
+    XY and heading are horizontal on varying roads and lie in the road plane
+    on the fixed-plane model. Yaw rate is the spin about the road normal.
+    """
 
     x_m: float = 0.0
     y_m: float = 0.0
@@ -38,6 +45,59 @@ class VehicleState(NamedTuple):
     v_mps: float = 0.0
     yaw_rate_rad_s: float = 0.0
     steering_rad: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceMotion:
+    forward: _Vector3
+    left: _Vector3
+    normal: _Vector3
+    velocity_xyz: _Vector3
+    heading_rate_rad_s: float
+    normal_acceleration_mps2: float
+
+    @property
+    def gravity_mps2(self) -> _Vector3:
+        g = STANDARD_GRAVITY_M_S2
+        return -g * self.forward[2], -g * self.left[2], g * self.normal[2]
+
+
+def surface_motion(
+    state: VehicleState, derivatives: HeightDerivatives
+) -> SurfaceMotion:
+    """Lift an XY heading onto z(x, y), then resolve tangent motion.
+
+    Derivatives are (z_x, z_y, z_xx, z_xy, z_yy) at the current XY position.
+    The normal acceleration is the second fundamental form evaluated along
+    the actual XY velocity. Heading rate includes the tangent frame's rotation
+    due to its changing surface slopes even at fixed horizontal azimuth.
+    """
+    zx, zy, zxx, zxy, zyy = derivatives
+    c, s = cos(state.heading_rad), sin(state.heading_rad)
+    p, q = c * zx + s * zy, -s * zx + c * zy
+    forward_scale_sq = 1 + p * p
+    forward_scale = sqrt(forward_scale_sq)
+    normal_scale = sqrt(forward_scale_sq + q * q)
+    forward = (c / forward_scale, s / forward_scale, p / forward_scale)
+    across_scale = normal_scale * forward_scale
+    left = (
+        (-s * forward_scale_sq - c * p * q) / across_scale,
+        (c * forward_scale_sq - s * p * q) / across_scale,
+        q / across_scale,
+    )
+    normal = (-zx / normal_scale, -zy / normal_scale, 1 / normal_scale)
+    u, v = state.u_mps, state.v_mps
+    vx = u * forward[0] + v * left[0]
+    vy = u * forward[1] + v * left[1]
+    vz = u * forward[2] + v * left[2]
+    grad_rate_x = zxx * vx + zxy * vy
+    grad_rate_y = zxy * vx + zyy * vy
+    slope_rate = c * grad_rate_x + s * grad_rate_y
+    heading_rate = (
+        state.yaw_rate_rad_s * forward_scale_sq - q * slope_rate / normal_scale
+    ) / normal_scale
+    an = (vx * grad_rate_x + vy * grad_rate_y) / normal_scale
+    return SurfaceMotion(forward, left, normal, (vx, vy, vz), heading_rate, an)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +133,13 @@ class ForceDiagnostics:
     yaw_moment_nm: float
     load_transfer_residual_n: float
     status: str
+    normal_acceleration_mps2: float = 0.0
+    normal_inertia_n: float = 0.0
+
+    @property
+    def required_normal_load_n(self) -> float:
+        """Signed compressive support demanded by the surface constraint."""
+        return self.normal_gravity_n + self.normal_inertia_n + self.downforce_n
 
     @property
     def net_body_fx_n(self) -> float:
@@ -173,12 +240,15 @@ def _forces(
     rear_slip: float = 0.0,
     *,
     parked: bool = False,
+    gravity_mps2: _Vector3 | None = None,
+    normal_acceleration_mps2: float = 0.0,
 ) -> ForceDiagnostics:
-    gx, gy, normal_g = road.gravity(heading)
+    gx, gy, normal_g = road.gravity(heading) if gravity_mps2 is None else gravity_mps2
+    effective_normal_g = normal_g + normal_acceleration_mps2
     speed = hypot(u, v)
     forward, left = (u / speed, v / speed) if speed else (0.0, 0.0)
     aero = aerodynamics(p, road, speed, control.drs_open)
-    rolling = _resistance(p, normal_g, aero.downforce_n, speed)
+    rolling = max(0.0, _resistance(p, effective_normal_g, aero.downforce_n, speed))
     front_req, rear_req = _requests(p, control, u)
 
     def contacts(front_n: float, rear_n: float) -> ContactForces:
@@ -186,7 +256,7 @@ def _forces(
             p,
             road,
             aero,
-            normal_g,
+            effective_normal_g,
             steer,
             front_slip,
             rear_slip,
@@ -229,6 +299,8 @@ def _forces(
         a * front_body_fy - b * contact.rear.fy_n,
         contact.load_transfer_residual_n,
         status,
+        normal_acceleration_mps2,
+        p.mass_kg * normal_acceleration_mps2,
     )
 
 
@@ -460,7 +532,12 @@ class BicycleModel:
             )
 
     def _evaluate(
-        self, state: VehicleState, control: Control, road: RoadPlane, moving: bool
+        self,
+        state: VehicleState,
+        control: Control,
+        road: RoadPlane,
+        moving: bool,
+        height_derivatives: HeightDerivatives | None = None,
     ) -> tuple[VehicleState, ForceDiagnostics]:
         p = self.parameters
         _, _, heading, u, v, r, steer = state
@@ -469,7 +546,13 @@ class BicycleModel:
         rear_axle_v = v - p.rear_axle_distance_m * r
         front_u = c * u + s * front_axle_v
         front_v = -s * u + c * front_axle_v
-        _, lateral_g, _ = road.gravity(heading)
+        motion = (
+            surface_motion(state, height_derivatives)
+            if height_derivatives is not None
+            else None
+        )
+        gravity = road.gravity(heading) if motion is None else motion.gravity_mps2
+        _, lateral_g, _ = gravity
         aligned = abs(lateral_g) <= 1e-14 and v == 0 and r == 0
         straight = aligned and steer == 0
         parked = u == 0 and v == 0 and r == 0 and not moving
@@ -486,10 +569,24 @@ class BicycleModel:
             front_slip,
             rear_slip,
             parked=parked,
+            gravity_mps2=gravity,
+            normal_acceleration_mps2=0.0
+            if motion is None
+            else motion.normal_acceleration_mps2,
         )
         status = forces.status
         if u < 0 and not moving:
             status = "reverse_required"
+        elif (
+            u < MIN_DYNAMIC_SPEED_MPS
+            and motion is not None
+            and status
+            in (
+                "ok",
+                "stationary",
+            )
+        ):
+            status = "unsupported_low_speed"
         elif u < MIN_DYNAMIC_SPEED_MPS and not straight:
             # At rest a parked car can slew steering if no side force is needed.
             can_park = (
@@ -505,15 +602,20 @@ class BicycleModel:
             status = "unsupported_axle_flow"
         if status != forces.status:
             forces = replace(forces, status=status)
-        ch, sh = cos(heading), sin(heading)
+        if motion is None:
+            ch, sh = cos(heading), sin(heading)
+            vx, vy, heading_rate = ch * u - sh * v, sh * u + ch * v, r
+        else:
+            vx, vy, _ = motion.velocity_xyz
+            heading_rate = motion.heading_rate_rad_s
         delta = control.steering_rad - steer
         steer_rate = p.max_steering_rate_rad_s * ((delta > 0) - (delta < 0))
         speed_rate = forces.net_body_fx_n / p.mass_kg + r * v
         lateral_rate = forces.net_body_fy_n / p.mass_kg - r * u
         return VehicleState(
-            ch * u - sh * v,
-            sh * u + ch * v,
-            r,
+            vx,
+            vy,
+            heading_rate,
             0.0 if status == "stationary" else speed_rate,
             0.0 if straight or status == "stationary" else lateral_rate,
             forces.yaw_moment_nm / p.yaw_inertia_kg_m2,
@@ -521,11 +623,20 @@ class BicycleModel:
         ), forces
 
     def evaluate(
-        self, state: VehicleState, control: Control, road: RoadPlane = _FLAT_ROAD
+        self,
+        state: VehicleState,
+        control: Control,
+        road: RoadPlane = _FLAT_ROAD,
+        *,
+        height_derivatives: HeightDerivatives | None = None,
     ) -> tuple[VehicleState, ForceDiagnostics]:
-        """Return state derivatives and instantaneous force diagnostics."""
+        """Return instantaneous derivatives and forces on a plane or height graph."""
         self._validate(state, control)
-        return self._evaluate(state, control, road, False)
+        if height_derivatives is not None and not all(
+            map(isfinite, height_derivatives)
+        ):
+            raise ValueError("Road height derivatives must be finite.")
+        return self._evaluate(state, control, road, False, height_derivatives)
 
     def step(
         self,
@@ -536,7 +647,9 @@ class BicycleModel:
         dt: float = DEFAULT_DT_S,
         method: Method = "rk4",
         diagnostics: bool = False,
+        surface_at: Callable[[VehicleState], HeightDerivatives | None] | None = None,
     ) -> StepResult[VehicleState]:
+        """Advance and validate every stage, including each queried road frame."""
         self._validate(state, control)
         delta = control.steering_rad - state.steering_rad
         rate = self.parameters.max_steering_rate_rad_s
@@ -548,6 +661,14 @@ class BicycleModel:
                 return control.steering_rad
             return state.steering_rad + direction * rate * t
 
+        def evaluate_on_surface(
+            trial: VehicleState, command: Control, plane: RoadPlane, moving: bool
+        ) -> tuple[VehicleState, ForceDiagnostics]:
+            derivatives = surface_at(trial)
+            if derivatives is None or not all(map(isfinite, derivatives)):
+                raise _DomainExit("surface_query_failed")
+            return self._evaluate(trial, command, plane, moving, derivatives)
+
         return _advance(
             state,
             control,
@@ -556,7 +677,7 @@ class BicycleModel:
             method,
             diagnostics,
             3,
-            self._evaluate,
+            self._evaluate if surface_at is None else evaluate_on_surface,
             steering_at,
             slew_time,
         )

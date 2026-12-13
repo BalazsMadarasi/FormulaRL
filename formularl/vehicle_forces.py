@@ -225,7 +225,7 @@ def normal_loads(
     normal_gravity_m_s2: float,
     ground_fx_n: float = 0.0,
 ) -> tuple[float, float]:
-    """Unconstrained quasi-static axle load targets, in newtons."""
+    """Unconstrained axle targets for inward gravity plus signed normal acceleration."""
     weight_n = p.mass_kg * normal_gravity_m_s2
     front_n = (
         p.static_front_fraction * weight_n
@@ -337,6 +337,12 @@ def contact_forces(
     """
     front_static, rear_static = normal_loads(p, aero, normal_gravity)
     total_n = front_static + rear_static
+    if total_n <= 0:
+        front = tyre_force(
+            p.front_tyre, 0.0, front_slip_rad, front_requested_n, road.grip
+        )
+        rear = tyre_force(p.rear_tyre, 0.0, rear_slip_rad, rear_requested_n, road.grip)
+        return ContactForces(front, rear, 0.0, 0.0, -front_static, "loss_of_contact")
     c, s = cos(steering_rad), sin(steering_rad)
     transfer_ratio = p.cg_height_m / p.wheelbase_m
 
@@ -353,7 +359,7 @@ def contact_forces(
         residual = front_n - front_static + transfer_ratio * (fx + rolling_x_n)
         if front_n == 0 and residual >= 0 or rear_n == 0 and residual <= 0:
             status = "loss_of_contact"
-        elif abs(residual) <= LOAD_TRANSFER_TOLERANCE_N:
+        elif 0 < front_n < total_n and abs(residual) <= LOAD_TRANSFER_TOLERANCE_N:
             status = "ok"
         else:
             status = "load_transfer_unresolved"
@@ -361,12 +367,12 @@ def contact_forces(
 
     # With unsteered wheels, unsaturated longitudinal requests determine the
     # pitch load directly. Only the residual test decides whether to iterate.
-    prior_n = front_static
+    prior_n = min(total_n, max(0.0, front_static))
     if s == 0:
         requested_x = c * front_requested_n + rear_requested_n + rolling_x_n
         prior_n = min(total_n, max(0.0, front_static - transfer_ratio * requested_x))
     prior = evaluate(prior_n)
-    if prior.status == "ok" or total_n == 0:
+    if prior.status == "ok":
         return prior
 
     front_n = min(total_n, max(0.0, prior_n - prior.load_transfer_residual_n))
