@@ -224,6 +224,78 @@ def test_consumed_qualification_refuses_to_launch(tmp_path):
     assert not output.exists()
 
 
+def test_staged_evaluation_stops_after_a_failed_section(tmp_path, monkeypatch):
+    recipe = tmp_path / "recipe.toml"
+    recipe.write_text(
+        'version = 1\n[[step]]\nname = "regression"\nkind = "evaluate"\n'
+        "gate = { laps = 0, sections = 1 }\n"
+        '[[step]]\nname = "development"\nkind = "evaluate"\n',
+        encoding="utf-8",
+    )
+    experiment = Experiment(recipe, tmp_path / "output")
+
+    def invoke(kind, options, output, dry_run):
+        assert output.name == "regression"
+        outcome = {
+            "seed": 5174,
+            "scenario": "test-regression",
+            "episode_kind": "section",
+            "outcome": "physics_domain",
+            "projection_invalid_steps": 0,
+        }
+        output.mkdir()
+        (output / "evaluation.json").write_text(json.dumps({"episodes": [outcome]}))
+
+    monkeypatch.setattr(experiment, "invoke", invoke)
+    assert experiment.run() == 2
+    report = json.loads((experiment.output / "experiment-report.json").read_text())
+    assert report["status"] == "rejected"
+    assert set(report["steps"]) == {"regression"}
+    assert report["steps"]["regression"]["gate"]["sections"]["completed"] == 0
+
+
+def test_staged_comparison_skips_only_the_failed_arm(tmp_path, monkeypatch):
+    recipe = tmp_path / "recipe.toml"
+    recipe.write_text(
+        'version = 1\n[[step]]\nname = "rejected-screen"\nkind = "evaluate"\n'
+        "continue_on_reject = true\ngate = { laps = 0, sections = 1 }\n"
+        '[[step]]\nname = "rejected-laps"\nkind = "evaluate"\n'
+        'requires_passed = ["rejected-screen"]\n'
+        '[[step]]\nname = "other-laps"\nkind = "evaluate"\n',
+        encoding="utf-8",
+    )
+    experiment = Experiment(recipe, tmp_path / "output")
+    evaluated = []
+
+    def invoke(kind, options, output, dry_run):
+        evaluated.append(output.name)
+        if output.name == "rejected-screen":
+            output.mkdir()
+            (output / "evaluation.json").write_text(
+                json.dumps(
+                    {
+                        "episodes": [
+                            {
+                                "seed": 1,
+                                "scenario": "test",
+                                "episode_kind": "section",
+                                "outcome": "off_track",
+                                "projection_invalid_steps": 0,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr(experiment, "invoke", invoke)
+    assert experiment.run() == 0
+    assert evaluated == ["rejected-screen", "other-laps"]
+    assert experiment.results["rejected-screen"]["status"] == "rejected"
+    assert experiment.results["rejected-laps"]["status"] == "skipped"
+    assert experiment.results["other-laps"]["status"] == "complete"
+
+
 def test_experiment_retry_preserves_previous_report(tmp_path, monkeypatch):
     recipe = tmp_path / "recipe.toml"
     recipe.write_text(

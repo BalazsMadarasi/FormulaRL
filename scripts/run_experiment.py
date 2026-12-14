@@ -21,6 +21,8 @@ MODULES = {
     "train": "train_agent",
     "evaluate": "evaluate_agent",
     "driving_quality": "analyze_driving_quality",
+    "spa_plan": "optimize_spa_racing",
+    "spa_longitudinal": "analyze_spa_longitudinal",
 }
 CHECKPOINT_OPTIONS = {
     "resume",
@@ -29,7 +31,14 @@ CHECKPOINT_OPTIONS = {
     "checkpoint",
     "learner",
 }
-FILE_OPTIONS = {"config", "scenarios", "expert_settings"}
+FILE_OPTIONS = {
+    "config",
+    "scenarios",
+    "expert_settings",
+    "planner_settings",
+    "spa_plan",
+    "source_plan",
+}
 PROVENANCE_OPTIONS = CHECKPOINT_OPTIONS | FILE_OPTIONS | {"data", "circuit"}
 PROFILE_FILES = {
     "calibrated": "configs/formula_vehicle_calibrated_spa.toml",
@@ -87,6 +96,25 @@ def checkpoint_files(path):
 
 
 def input_files(kind, options):
+    if kind == "spa_longitudinal":
+        paths = input_files("evaluate", {"config": options["config"]})
+        for value in options["evaluations"]:
+            path = Path(value)
+            evaluation = read_json(path)
+            plan = Path(evaluation["provenance"]["racing_plan"])
+            paths.extend(
+                (
+                    path,
+                    path.with_name("track.csv"),
+                    plan,
+                    plan.with_suffix(".manifest.json"),
+                )
+            )
+            paths.extend(
+                inside(path.parent, row["trajectory_csv"])
+                for row in evaluation["episodes"]
+            )
+        return paths
     if kind == "driving_quality":
         paths = [Path(options["vehicle_config"])]
         for value in options["evaluations"]:
@@ -99,6 +127,9 @@ def input_files(kind, options):
             )
         return paths
     paths = [Path(options[key]) for key in FILE_OPTIONS & options.keys()]
+    for key in ("spa_plan", "source_plan"):
+        if key in options:
+            paths.append(Path(options[key]).with_suffix(".manifest.json"))
     if kind in {"collect", "imitation"} and "config" not in options:
         paths.append(Path("configs/training/spa_initial.toml"))
     for key in CHECKPOINT_OPTIONS & options.keys():
@@ -175,6 +206,9 @@ def check_output(kind, output):
     if kind == "driving_quality":
         if not read_json(output / "driving-quality.json")["matched"]:
             raise ValueError(f"Missing matched driving quality analysis in {output}")
+    elif kind == "spa_longitudinal":
+        if not read_json(output / "longitudinal.json")["runs"]:
+            raise ValueError(f"Missing Spa longitudinal analysis in {output}")
     elif kind == "evaluate":
         evaluation = read_json(output / "evaluation.json")
         if not evaluation["episodes"] or not (output / "track.csv").is_file():
@@ -188,6 +222,30 @@ def check_output(kind, output):
             or not (output / "decisions.npz").is_file()
         ):
             raise ValueError(f"Missing demonstration decisions in {output}")
+    elif kind == "spa_plan":
+        report = read_json(output / "optimization-report.json")
+        plans = report["plans"]
+        fixed_line = report.get("mode") == "fixed-line"
+        variants = (
+            plans if fixed_line else ("reference", "minimum-curvature", "minimum-time")
+        )
+        if not variants:
+            raise ValueError(f"No Spa plans exported in {output}")
+        for variant in variants:
+            archive = inside(output, plans[variant]["artifact"])
+            manifest = read_json(archive.with_suffix(".manifest.json"))
+            if (
+                manifest["plan_sha256"] != digest(archive)
+                or not manifest["geometry"]["feasible"]
+                or not manifest["geometry"]["discretization_checks_passed"]
+                or not manifest["profile"]["force_feasible"]
+                or not archive.with_name("trajectory.csv").is_file()
+                or (
+                    fixed_line
+                    and not archive.with_name("expert-settings.json").is_file()
+                )
+            ):
+                raise ValueError(f"Missing or infeasible Spa plan artifact {archive}")
     else:
         summary = read_json(output / "summary.json")
         if not summary["final_checkpoint"] or not (output / "metadata.json").is_file():
@@ -303,6 +361,38 @@ def qualification(evaluation, suite):
     return result, issues
 
 
+def evaluation_gate(evaluation, gate):
+    """Apply completion, projection and optional pace gates before downstream steps."""
+    result, issues = qualification(evaluation, gate)
+    if "max_median_lap_time_s" in gate:
+        threshold = gate["max_median_lap_time_s"]
+        if not isfinite(threshold) or threshold <= 0:
+            raise ValueError(
+                "Evaluation median lap threshold must be positive and finite"
+            )
+        laps = evaluation["summary"] or {}
+        lap_time = laps.get("median_lap_time_s")
+        result["median_lap_time_s"] = lap_time
+        if lap_time is None or lap_time > threshold:
+            issues.append(f"Median lap time must be <= {threshold} s")
+    if "max_paired_delta_s" in gate:
+        threshold = gate["max_paired_delta_s"]
+        if "reference" not in gate or not isfinite(threshold):
+            raise ValueError(
+                "Paired evaluation gate requires a reference and finite threshold"
+            )
+        paired = comparison(read_json(Path(gate["reference"])), evaluation)
+        result["comparison"] = paired
+        if paired["reference_invalid_projections"] > gate.get(
+            "max_invalid_projections", 0
+        ):
+            issues.append("Pace reference exceeded the invalid projection limit")
+        delta = paired["paired_median_delta_s"]
+        if delta is None or delta > threshold:
+            issues.append(f"Paired median lap delta must be <= {threshold} s")
+    return {**result, "gate_issues": issues}
+
+
 def driving_quality_gate(match, gate, laps):
     issues = []
     bands = {
@@ -366,6 +456,19 @@ class Experiment:
         names = [safe_name(step["name"]).casefold() for step in self.steps]
         if not names or len(set(names)) != len(names):
             raise ValueError("Provide unique step names")
+        preceding = {}
+        for step in self.steps:
+            if any(name not in preceding for name in step.get("requires_passed", [])):
+                raise ValueError("Step prerequisites must refer to preceding steps")
+            sources = step.get("evaluation_steps", [])
+            if sources and (
+                step["kind"] not in ("driving_quality", "spa_longitudinal")
+                or any(preceding.get(name) != "evaluate" for name in sources)
+            ):
+                raise ValueError(
+                    "Analysis sources must refer to preceding evaluation steps"
+                )
+            preceding[step["name"]] = step["kind"]
         self.pins = self.recipe.get("pins", {})
         self.source = {}
         self.packages = {}
@@ -385,6 +488,24 @@ class Experiment:
             path = Path(name)
             if digest(path) != expected:
                 raise ValueError(f"Pinned SHA-256 differs for {path}")
+
+    def check_prerequisite(self, dry_run):
+        requirement = self.recipe.get("requires_completed_experiment")
+        if requirement is None:
+            return
+        path = Path(requirement["report"])
+        if dry_run:
+            print(f"Requires a complete development report at {path}")
+            return
+        if not path.is_file():
+            raise ValueError(f"Run development before qualification: {path}")
+        report = read_json(path)
+        if report["status"] != "complete" or report["recipe_sha256"] != digest(
+            Path(requirement["recipe"])
+        ):
+            raise ValueError(
+                f"Development prerequisite is incomplete or differs: {path}"
+            )
 
     def invoke(self, kind, options, output, dry_run):
         argv = command(kind, options, output)
@@ -698,6 +819,8 @@ class Experiment:
 
     def run_steps(self, dry_run):
         self.check_pins()
+        if dry_run:
+            self.check_prerequisite(dry_run=True)
         if dry_run and self.consumed:
             print(f"Archived plan for consumed protocol: {self.recipe_path.name}")
         if dry_run and self.diagnostic_only:
@@ -706,6 +829,19 @@ class Experiment:
             step = self.expand(raw_step)
             name, kind = step["name"], step["kind"]
             output = inside(self.output, name)
+            if not dry_run:
+                unmet = [
+                    source
+                    for source in step.get("requires_passed", [])
+                    if self.results[source]["status"] != "complete"
+                ]
+                if unmet:
+                    self.results[name] = {
+                        "status": "skipped",
+                        "unmet_prerequisites": unmet,
+                    }
+                    print(f"[{name}] Skipped after {', '.join(unmet)}")
+                    continue
             if kind == "screen":
                 result = self.screen(step, dry_run)
                 if not dry_run:
@@ -716,13 +852,40 @@ class Experiment:
                 if kind not in MODULES:
                     raise ValueError(f"Unknown step kind {kind!r} in {name}")
                 options = step.get("options", {})
-                paired_diagnostics = self.diagnostic_only and kind == "driving_quality"
-                if paired_diagnostics:
+                if sources := step.get("evaluation_steps"):
+                    available = [
+                        str(inside(self.output, source) / "evaluation.json")
+                        for source in sources
+                        if dry_run
+                        or self.results[source]["status"] in ("complete", "rejected")
+                    ]
+                    evaluations = [*options.get("evaluations", []), *available]
+                    if kind == "driving_quality" and len(evaluations) < 2:
+                        self.results[name] = {
+                            "status": "skipped",
+                            "reason": "No candidate evaluation",
+                        }
+                        continue
+                    options = {**options, "evaluations": evaluations}
+                paired_analysis = kind == "driving_quality" and (
+                    self.diagnostic_only or step.get("paired_pace", False)
+                )
+                if self.diagnostic_only and kind == "driving_quality":
                     options = {**options, "diagnostic_only": True}
                 self.invoke(kind, options, output, dry_run)
                 if not dry_run:
                     self.results[name] = {"output": str(output), "status": "complete"}
-                    if paired_diagnostics:
+                    if kind == "evaluate" and (gate := step.get("gate")) is not None:
+                        outcome = evaluation_gate(
+                            read_json(output / "evaluation.json"), gate
+                        )
+                        self.results[name]["gate"] = outcome
+                        if issues := outcome["gate_issues"]:
+                            self.results[name]["status"] = "rejected"
+                            print(f"  Gate failed: {', '.join(issues)}", flush=True)
+                            if not step.get("continue_on_reject", False):
+                                return "rejected"
+                    if paired_analysis:
                         evaluations = [
                             (str(path), read_json(Path(path)))
                             for path in options["evaluations"]
@@ -757,6 +920,7 @@ class Experiment:
                 "This qualification recipe has been consumed. Use --dry-run to inspect the archived plan."
             )
         self.check_pins()
+        self.check_prerequisite(dry_run=False)
         marker = self.output / ".experiment.json"
         if self.output.exists() and not marker.exists() and any(self.output.iterdir()):
             raise ValueError(

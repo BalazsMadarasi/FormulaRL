@@ -6,7 +6,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from math import isfinite, sqrt
+from math import atan2, cos, isfinite, sin, sqrt
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -190,6 +190,7 @@ def _episode(
     scenario: EvaluationScenario,
     export: Path | None,
     gamma: float,
+    racing_plan=None,
 ) -> dict[str, Any]:
     # Keep random-policy actions independent of the sampled initial driving state.
     seed = scenario.seed
@@ -197,6 +198,10 @@ def _episode(
     env.action_space.seed(action_seed)
     observation, info = env.reset(seed=seed, options=scenario.options)
     initial = _trajectory_row(info)
+    line_count = 0
+    line_squared = line_peak = line_heading_squared = 0.0
+    if racing_plan is not None:
+        initial.update(_plan_row(racing_plan, info))
     trajectory = [initial] if export is not None else None
     steps = substeps = attempts = projection_invalid_steps = 0
     total_reward = discounted_return = lateral_squared = heading_squared = 0.0
@@ -247,8 +252,17 @@ def _episode(
             min_front = min(min_front, info["min_front_normal_n"])
         if info["min_rear_normal_n"] is not None:
             min_rear = min(min_rear, info["min_rear_normal_n"])
+        line_row = {}
+        if racing_plan is not None:
+            line_row = _plan_row(racing_plan, info)
+            error = line_row["line_tracking_error_m"]
+            if error is not None:
+                line_count += 1
+                line_squared += error**2
+                line_peak = max(line_peak, abs(error))
+                line_heading_squared += line_row["line_heading_error_rad"] ** 2
         if trajectory is not None:
-            trajectory.append(_trajectory_row(info, action, reward))
+            trajectory.append({**_trajectory_row(info, action, reward), **line_row})
 
     outcome = info["outcome"]
     completed = outcome == "lap_complete" and info["lap_count"] == 1
@@ -256,6 +270,33 @@ def _episode(
     if trajectory is not None and export is not None:
         _write_csv(export, trajectory)
     elapsed = info["elapsed_s"]
+    plan_result = {}
+    if racing_plan is not None:
+        start = initial["station_m"]
+        estimated = racing_plan.time_at(
+            start + info["episode_distance_m"]
+        ) - racing_plan.time_at(start)
+        achieved = (
+            info["section_time_s"]
+            if section
+            else info["lap_time_s"]
+            if completed
+            else None
+        )
+        plan_result = {
+            "estimated_path_time_s": float(estimated),
+            "achieved_minus_estimated_s": float(achieved - estimated)
+            if achieved is not None
+            else None,
+            "line_tracking_samples": line_count,
+            "line_tracking_rms_m": sqrt(line_squared / line_count)
+            if line_count
+            else None,
+            "line_tracking_max_abs_m": line_peak if line_count else None,
+            "line_heading_rms_rad": sqrt(line_heading_squared / line_count)
+            if line_count
+            else None,
+        }
     return {
         "scenario": scenario.name,
         "seed": seed,
@@ -307,6 +348,25 @@ def _episode(
         "throttle_step_fraction": throttling_steps / steps,
         "brake_step_fraction": braking_steps / steps,
         "trajectory_csv": None if export is None else export.name,
+        **plan_result,
+    }
+
+
+def _plan_row(plan, info):
+    offset = target = error = heading_error = None
+    if info["projection_valid"]:
+        station = info["station_m"]
+        offset, heading = plan.course(station)
+        target = plan.target_speed(station)
+        reference_heading = info["surface"].frame.heading_rad
+        error = (info["lateral_m"] - offset) * cos(heading - reference_heading)
+        difference = info["state"].heading_rad - heading
+        heading_error = atan2(sin(difference), cos(difference))
+    return {
+        "target_line_offset_m": offset,
+        "target_line_speed_mps": target,
+        "line_tracking_error_m": error,
+        "line_heading_error_rad": heading_error,
     }
 
 
@@ -485,6 +545,7 @@ def evaluate_policy(
                 if output_dir is None
                 else output_dir / f"seed_{scenario.seed}.csv",
                 config.gamma,
+                getattr(controller, "racing_plan", None),
             )
             for scenario in scenarios
         ]

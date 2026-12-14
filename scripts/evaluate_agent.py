@@ -21,6 +21,9 @@ def main() -> None:
     source.add_argument("--checkpoint", type=Path, help="Saved checkpoint directory")
     source.add_argument("--config", type=Path, help="TOML scenario for a baseline")
     parser.add_argument("--baseline", choices=BASELINES)
+    parser.add_argument("--expert-settings", type=Path)
+    parser.add_argument("--spa-plan", type=Path)
+    parser.add_argument("--spa-traction-reserve", action="store_true")
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
     parser.add_argument("--split", choices=("development", "holdout"))
     parser.add_argument("--seeds", type=int, nargs="+", help="Override the seed split")
@@ -40,6 +43,16 @@ def main() -> None:
         parser.error("--scenarios replaces --split, --seeds and --randomize.")
     if args.scenario is not None and args.scenarios is None:
         parser.error("--scenario requires --scenarios.")
+    if (args.expert_settings or args.spa_plan) and (
+        args.config is None or args.baseline != "controller"
+    ):
+        parser.error(
+            "Expert settings and plans require --config and --baseline controller."
+        )
+    if args.spa_plan and not args.expert_settings:
+        parser.error("--spa-plan requires the matching --expert-settings.")
+    if args.spa_traction_reserve and not args.spa_plan:
+        parser.error("--spa-traction-reserve requires --spa-plan.")
 
     split = args.split or "holdout"
     provenance = {"split": "custom" if args.seeds is not None else split}
@@ -59,6 +72,30 @@ def main() -> None:
     else:
         config = load_config(args.config)
         provenance["config"] = str(args.config.resolve())
+    controller_options = None
+    if args.expert_settings:
+        from formularl.spa_controller import load_expert_settings
+
+        if config.circuit != "spa":
+            parser.error("--expert-settings requires a Spa config.")
+        controller_options = load_expert_settings(args.expert_settings)
+        provenance["expert_settings_sha256"] = sha256(
+            args.expert_settings.read_bytes()
+        ).hexdigest()
+    if args.spa_plan:
+        from formularl.spa_racing_plan import RacingPlan
+
+        plan = RacingPlan.load(args.spa_plan)
+        assert controller_options is not None
+        controller_options["racing_plan"] = plan
+        if args.spa_traction_reserve:
+            controller_options["traction_reserve"] = True
+            provenance["spa_traction_reserve"] = True
+        provenance["racing_plan"] = str(args.spa_plan.resolve())
+        provenance["racing_plan_sha256"] = plan.metadata["plan_sha256"]
+        provenance["estimated_flying_lap_time_s"] = plan.metadata["profile"][
+            "estimated_lap_time_s"
+        ]
     scenarios = None
     requested_horizon = args.time_limit
     seeds = args.seeds
@@ -124,6 +161,7 @@ def main() -> None:
                     model=model if args.baseline is None else None,
                     normalization=normalization,
                     baseline=args.baseline,
+                    controller_options=controller_options,
                     seeds=seeds,
                     randomize=args.randomize,
                     scenarios=scenarios,
