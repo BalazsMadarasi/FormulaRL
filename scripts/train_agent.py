@@ -30,9 +30,16 @@ def main() -> None:
         type=Path,
         help="Seed a fresh PPO run from a normalized PPO actor.",
     )
+    parser.add_argument(
+        "--initialize-critic",
+        type=Path,
+        help="With --initialize-actor, seed the value network from a fitted PPO checkpoint.",
+    )
     parser.add_argument("--output-dir")
     parser.add_argument("--sentry", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
+    if args.initialize_critic is not None and args.initialize_actor is None:
+        parser.error("--initialize-critic requires --initialize-actor.")
     try:
         if args.config:
             config = load_config(args.config)
@@ -47,13 +54,19 @@ def main() -> None:
         overrides = {
             key: value
             for key, value in vars(args).items()
-            if key not in {"config", "resume", "initialize_actor"} and value is not None
+            if key not in {"config", "resume", "initialize_actor", "initialize_critic"}
+            and value is not None
         }
         config = replace(config, **overrides)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.error(str(error))
 
-    result = train(config, resume=args.resume, initialize_actor=args.initialize_actor)
+    result = train(
+        config,
+        resume=args.resume,
+        initialize_actor=args.initialize_actor,
+        initialize_critic=args.initialize_critic,
+    )
     print(
         f"Finished at {result['timesteps']:,} steps and {result['optimization_updates']:,} updates. "
         f"Final checkpoint: {Path(config.output_dir) / result['final_checkpoint']}",

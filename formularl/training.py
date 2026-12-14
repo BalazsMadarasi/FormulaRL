@@ -5,6 +5,7 @@ import json
 import math
 import os
 import platform
+import random
 import subprocess
 from collections import Counter, deque
 from contextlib import contextmanager
@@ -58,6 +59,7 @@ OUTCOMES = (
     "time_limit",
 )
 LOW_SPEED_STATUSES = {"unsupported_low_speed", "stopped", "stationary"}
+PROGRESS_INTERVAL_S = 20
 
 
 class DrivingMonitor(Monitor):
@@ -578,6 +580,90 @@ def _initialize_ppo_actor(model: PPO, config: TrainingConfig, checkpoint: Path) 
             source_norm.close()
 
 
+def _initialize_ppo_critic(
+    model: PPO, config: TrainingConfig, checkpoint: Path
+) -> dict:
+    # SB3 reseeds during load. Keep the fresh-critic branch's rollout RNG stream.
+    python_rng, numpy_rng = random.getstate(), np.random.get_state()
+    cuda_devices = (
+        list(range(torch.cuda.device_count())) if torch.cuda.is_initialized() else []
+    )
+    try:
+        with torch.random.fork_rng(devices=cuda_devices):
+            source, source_norm, manifest = load_policy(checkpoint, device="cpu")
+    finally:
+        random.setstate(python_rng)
+        np.random.set_state(numpy_rng)
+    try:
+        source_config = config_from_dict(manifest["config"])
+        target_norm = model.get_vec_normalize_env()
+        profile = profile_path(config.vehicle_profile)
+        _check_checkpoint_geometry(config, manifest)
+        if (
+            not isinstance(source, PPO)
+            or source._n_updates == 0
+            or source_config.normalize_rewards
+            or any(
+                getattr(source_config, name) != getattr(config, name)
+                for name in (
+                    "circuit",
+                    "vehicle_profile",
+                    "reward_mode",
+                    "gamma",
+                    "section_length_m",
+                    "time_limit_s",
+                )
+            )
+            or manifest["run_metadata"]["source_sha256"].get(f"configs/{profile.name}")
+            != hashlib.sha256(profile.read_bytes()).hexdigest()
+        ):
+            raise ValueError(
+                "The critic must be trained on a compatible PPO objective."
+            )
+        if (
+            source_norm is None
+            or target_norm is None
+            or not source_norm.norm_obs
+            or not target_norm.norm_obs
+            or source_norm.clip_obs != target_norm.clip_obs
+            or source_norm.epsilon != target_norm.epsilon
+            or not np.array_equal(source_norm.obs_rms.mean, target_norm.obs_rms.mean)
+            or not np.array_equal(source_norm.obs_rms.var, target_norm.obs_rms.var)
+        ):
+            raise ValueError("Critic and actor observation transforms must match.")
+        if (
+            source.observation_space != model.observation_space
+            or source.policy.net_arch != model.policy.net_arch
+            or source.policy.activation_fn is not model.policy.activation_fn
+            or type(source.policy.vf_features_extractor)
+            is not type(model.policy.vf_features_extractor)
+            or source.policy.vf_features_extractor.state_dict()
+            or model.policy.vf_features_extractor.state_dict()
+        ):
+            raise ValueError(
+                "Critic transfer requires compatible parameter-free features."
+            )
+        model.policy.mlp_extractor.value_net.load_state_dict(
+            source.policy.mlp_extractor.value_net.state_dict()
+        )
+        model.policy.value_net.load_state_dict(source.policy.value_net.state_dict())
+        _finite_policy(model)
+        return {
+            "checkpoint": str(checkpoint),
+            "model_sha256": hashlib.sha256(
+                (checkpoint / "model.zip").read_bytes()
+            ).hexdigest(),
+            "normalization_sha256": hashlib.sha256(
+                (checkpoint / "normalization.pkl").read_bytes()
+            ).hexdigest(),
+            "source_timesteps": manifest["timesteps"],
+            "source_optimization_updates": manifest["optimization_updates"],
+        }
+    finally:
+        if source_norm is not None:
+            source_norm.close()
+
+
 class TrainingCallback(BaseCallback):
     def __init__(
         self,
@@ -587,6 +673,7 @@ class TrainingCallback(BaseCallback):
         history: list,
         monitor: OperationalMonitor,
         initial_timesteps: int,
+        resume: Path | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -603,6 +690,9 @@ class TrainingCallback(BaseCallback):
         self.best_checkpoint: Path | None = None
         self.best_score: tuple | None = None
         self.started = perf_counter()
+        self.last_progress_at = self.started
+        self.last_progress_steps = initial_timesteps
+        self.latest_checkpoint = resume
         self.next_metrics = initial_timesteps + 256
 
     def _next(self, frequency: int) -> float:
@@ -614,6 +704,7 @@ class TrainingCallback(BaseCallback):
         )
 
     def _on_training_start(self) -> None:
+        self.report_progress(force=True)
         if not self.history or self.history[-1]["timesteps"] != self.num_timesteps:
             self.evaluate()
             if self.config.checkpoint_every:
@@ -626,7 +717,54 @@ class TrainingCallback(BaseCallback):
         if self.num_timesteps >= self.next_metrics:
             self._record_metrics()
             self.next_metrics = self.num_timesteps + 256
+        self.report_progress()
         return True
+
+    def report_progress(self, *, force: bool = False) -> None:
+        now = perf_counter()
+        recent_seconds = now - self.last_progress_at
+        if not force and recent_seconds < PROGRESS_INTERVAL_S:
+            return
+        elapsed = now - self.started
+        completed = self.num_timesteps
+        target = self.config.timesteps
+        remaining = max(0, target - completed)
+        recent = (completed - self.last_progress_steps) / max(recent_seconds, 1e-9)
+        overall = (completed - self.initial_timesteps) / max(elapsed, 1e-9)
+        eta = f"{remaining / overall:.0f}s" if overall else "pending"
+        checkpoint = (
+            self.latest_checkpoint.name if self.latest_checkpoint else "pending"
+        )
+        percent = min(1.0, completed / target)
+        line = (
+            f"Training {completed:,}/{target:,} steps ({percent:.1%})"
+            f" | elapsed {elapsed:.0f}s"
+            f" | {recent:,.1f} recent, {overall:,.1f} overall steps/s"
+            f" | ETA estimate {eta} | checkpoint {checkpoint}"
+        )
+        if self.episodes and self.config.section_length_m is not None:
+            count = len(self.episodes)
+            finished = sum(ep["outcome"] == "section_complete" for ep in self.episodes)
+            mean_progress = sum(ep["progress_fraction"] for ep in self.episodes) / count
+            line += (
+                f" | recent sections {finished}/{count} complete ({finished / count:.0%})"
+                f", mean progress {mean_progress:.0%}"
+            )
+        print(line, flush=True)
+        self.last_progress_at = now
+        self.last_progress_steps = completed
+
+    def _on_rollout_end(self) -> None:
+        if isinstance(self.model, PPO):
+            rollout = self.model.rollout_buffer
+            for name in ("advantages", "returns", "values"):
+                samples = getattr(rollout, name)
+                self.logger.record(
+                    f"formularl/rollout_{name}_mean", float(samples.mean())
+                )
+                self.logger.record(
+                    f"formularl/rollout_{name}_std", float(samples.std())
+                )
 
     def _check_losses(self) -> None:
         for name, value in self.logger.name_to_value.items():
@@ -759,6 +897,7 @@ class TrainingCallback(BaseCallback):
                 self.history,
                 kind=kind,
             )
+            self.latest_checkpoint = destination
             if self._improved():
                 self.best_checkpoint = destination
                 self.best_score = checkpoint_score(self.history[-1])
@@ -833,7 +972,12 @@ def train(
     *,
     resume: Path | None = None,
     initialize_actor: Path | None = None,
+    initialize_critic: Path | None = None,
 ) -> dict:
+    if initialize_critic is not None and initialize_actor is None:
+        raise ValueError(
+            "Critic initialization requires a fresh PPO actor initialization."
+        )
     if initialize_actor is not None and (
         resume is not None
         or config.algorithm != "ppo"
@@ -844,13 +988,14 @@ def train(
             "Actor initialization starts a new PPO run with observation-only normalization."
         )
     with operational_monitor(config.sentry) as monitor:
-        return _train(config, resume, initialize_actor, monitor)
+        return _train(config, resume, initialize_actor, initialize_critic, monitor)
 
 
 def _train(
     config: TrainingConfig,
     resume: Path | None,
     initialize_actor: Path | None,
+    initialize_critic: Path | None,
     monitor: OperationalMonitor,
 ) -> dict:
     started = perf_counter()
@@ -911,6 +1056,13 @@ def _train(
                     metadata["actor_initialization"] = _initialize_ppo_actor(
                         model, config, initialize_actor
                     )
+                    if initialize_critic is not None:
+                        metadata["critic_initialization"] = _initialize_ppo_critic(
+                            model, config, initialize_critic
+                        )
+                        metadata["actor_initialization"]["critic"] = (
+                            "transferred PPO value network and head"
+                        )
                     _json_write(output / "metadata.json", metadata)
             else:
                 model = ALGORITHMS[config.algorithm].load(
@@ -928,7 +1080,7 @@ def _train(
                         flush=True,
                     )
             callback = TrainingCallback(
-                config, output, metadata, history, monitor, initial
+                config, output, metadata, history, monitor, initial, resume
             )
             init_seconds = perf_counter() - started
         with monitor.operation("training"):
@@ -940,6 +1092,7 @@ def _train(
                 tb_log_name=config.algorithm,
             )
             final = callback.save("final")
+            callback.report_progress(force=True)
             wall = perf_counter() - callback.started
             active = wall - callback.evaluation_seconds - callback.checkpoint_seconds
             steps = model.num_timesteps - initial
