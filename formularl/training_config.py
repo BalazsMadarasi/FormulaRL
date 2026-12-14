@@ -2,6 +2,7 @@
 
 import tomllib
 from dataclasses import dataclass
+from hashlib import file_digest
 from math import isfinite
 from pathlib import Path
 from sysconfig import get_path
@@ -11,8 +12,12 @@ from formularl.analytical_track import AnalyticalTrack
 from formularl.driving_env import (
     ANALYTICAL_OBSERVATION_SCHEMA,
     CONTROL_DT_S,
+    OBSERVATION_FIELDS,
     REWARD_MODES,
+    SPA_OBSERVATION_FIELDS,
     SPA_OBSERVATION_SCHEMA,
+    SPA_PLAN_OBSERVATION_FIELDS,
+    SPA_PLAN_OBSERVATION_SCHEMA,
     FormulaDrivingEnv,
     RewardMode,
 )
@@ -67,6 +72,7 @@ class TrainingConfig:
     checkpoint_every: int = 2_048
     time_limit_s: float | None = None
     spa_geometry_path: str | None = None
+    spa_plan_path: str | None = None
     start_station_m: float = 0.0
     randomize_start_station: bool = False
     section_length_m: float | None = None
@@ -143,6 +149,12 @@ class TrainingConfig:
             not isfinite(self.section_length_m) or self.section_length_m <= 0
         ):
             raise ValueError("Section distance must be finite and positive.")
+        if self.spa_plan_path is not None and (
+            self.circuit != "spa"
+            or not isinstance(self.spa_plan_path, str)
+            or not self.spa_plan_path.strip()
+        ):
+            raise ValueError("Provide a nonempty Spa plan path only for circuit='spa'.")
         if self.spa_geometry_path is not None and (
             self.circuit != "spa"
             or not isinstance(self.spa_geometry_path, str)
@@ -224,11 +236,33 @@ class TrainingConfig:
 
     @property
     def observation_schema(self) -> str:
+        if self.spa_plan_path is not None:
+            return SPA_PLAN_OBSERVATION_SCHEMA
         return (
             SPA_OBSERVATION_SCHEMA
             if self.circuit == "spa"
             else ANALYTICAL_OBSERVATION_SCHEMA
         )
+
+    @property
+    def observation_fields(self) -> tuple[str, ...]:
+        if self.spa_plan_path is not None:
+            return SPA_PLAN_OBSERVATION_FIELDS
+        return SPA_OBSERVATION_FIELDS if self.circuit == "spa" else OBSERVATION_FIELDS
+
+
+def spa_plan_identity(config: TrainingConfig) -> dict[str, str] | None:
+    if config.spa_plan_path is None:
+        return None
+    path = Path(config.spa_plan_path)
+    identity = {}
+    for key, file in (
+        ("sha256", path),
+        ("manifest_sha256", path.with_suffix(".manifest.json")),
+    ):
+        with file.open("rb") as stream:
+            identity[key] = file_digest(stream, "sha256").hexdigest()
+    return identity
 
 
 def config_from_dict(values: dict[str, Any]) -> TrainingConfig:
@@ -275,6 +309,11 @@ def make_driving_env(
             if config.circuit == "circle"
             else AnalyticalTrack.circuit()
         )
+    racing_plan = None
+    if config.spa_plan_path is not None:
+        from formularl.spa_racing_plan import RacingPlan
+
+        racing_plan = RacingPlan.load(Path(config.spa_plan_path))
     return FormulaDrivingEnv(
         track,
         VehicleParameters.load(profile_path(config.vehicle_profile)),
@@ -282,4 +321,5 @@ def make_driving_env(
         start_station_m=config.start_station_m,
         section_length_m=None if evaluation else config.section_length_m,
         reward_mode=config.reward_mode,
+        racing_plan=racing_plan,
     )

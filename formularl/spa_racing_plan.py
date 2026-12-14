@@ -83,6 +83,7 @@ class RacingPlan:
     speed_squared: np.ndarray
     cumulative_time: np.ndarray
     metadata: dict
+    segment_acceleration: np.ndarray
 
     @classmethod
     def load(cls, path: Path):
@@ -109,7 +110,15 @@ class RacingPlan:
             speed = archive["speed_mps"]
             speed_squared = speed**2
             cumulative_time = archive["cumulative_time_s"]
-        fields = (offset, heading, curvature, speed_squared, cumulative_time)
+            segment_acceleration = archive["segment_acceleration_mps2"]
+        fields = (
+            offset,
+            heading,
+            curvature,
+            speed_squared,
+            cumulative_time,
+            segment_acceleration,
+        )
         if (
             station.ndim != 1
             or len(station) < 5
@@ -133,6 +142,7 @@ class RacingPlan:
             speed_squared,
             cumulative_time,
             metadata,
+            segment_acceleration,
         )
 
     @property
@@ -160,6 +170,10 @@ class RacingPlan:
             float(np.interp(s, self.station, self.offset)),
             float(np.interp(s, self.station, self.heading)),
         )
+
+    def acceleration_at(self, station):
+        index = np.searchsorted(self.station, station % self.period, side="right") - 1
+        return float(self.segment_acceleration[index])
 
     def time_at(self, station):
         return floor(station / self.period) * self.cumulative_time[-1] + float(

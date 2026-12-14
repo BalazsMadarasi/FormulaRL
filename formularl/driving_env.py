@@ -3,7 +3,7 @@
 from math import atan2, cos, hypot, isclose, isfinite, sin
 from pathlib import Path
 from sysconfig import get_path
-from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, runtime_checkable
 
 import gymnasium as gym
 import numpy as np
@@ -23,12 +23,16 @@ from formularl.vehicle_dynamics import (
     Control,
     ForceDiagnostics,
     VehicleState,
+    surface_motion,
 )
 from formularl.vehicle_forces import (
     LOAD_TRANSFER_TOLERANCE_N,
     RoadPlane,
     VehicleParameters,
 )
+
+if TYPE_CHECKING:
+    from formularl.spa_racing_plan import RacingPlan
 
 PHYSICS_DT_S = DEFAULT_DT_S
 SUBSTEPS = 5
@@ -38,6 +42,7 @@ SPA_CURVATURE_LOOKAHEAD_M = (180.0, 260.0)
 SPA_SURFACE_LOOKAHEAD_M = (0.0, 30.0, 90.0, 180.0)
 ANALYTICAL_OBSERVATION_SCHEMA = "analytical-v1"
 SPA_OBSERVATION_SCHEMA = "spa-v1"
+SPA_PLAN_OBSERVATION_SCHEMA = "spa-plan-v1"
 RewardMode = Literal["legacy", "progress-v1"]
 REWARD_MODES: tuple[RewardMode, ...] = ("legacy", "progress-v1")
 AIR_DENSITY_KG_M3 = 1.14
@@ -72,6 +77,37 @@ SPA_OBSERVATION_FIELDS = (
             "left_limit",
             "right_limit",
         )
+    ),
+)
+SPA_PLAN_LOOKAHEAD_M = (15, 35, 70, 120, 180, 260, 360)
+SPA_PLAN_CURRENT_FIELDS = (
+    "plan_offset",
+    "line_lateral_error",
+    "line_heading_error_sin",
+    "line_heading_error_cos",
+    "plan_curvature",
+    "plan_target_speed",
+    "plan_speed_error",
+    "plan_acceleration",
+    "plan_left_clearance",
+    "plan_right_clearance",
+)
+SPA_PLAN_PREVIEW_FIELDS = (
+    "plan_offset_delta",
+    "plan_heading_delta_sin",
+    "plan_heading_delta_cos",
+    "plan_curvature",
+    "plan_target_speed",
+    "plan_left_clearance",
+    "plan_right_clearance",
+)
+SPA_PLAN_OBSERVATION_FIELDS = (
+    *SPA_OBSERVATION_FIELDS,
+    *SPA_PLAN_CURRENT_FIELDS,
+    *(
+        f"{name}_{distance}m"
+        for distance in SPA_PLAN_LOOKAHEAD_M
+        for name in SPA_PLAN_PREVIEW_FIELDS
     ),
 )
 SPA_PREVIEW_SCALES = (0.15, 0.01, 0.08, 6.0, 6.0)
@@ -129,6 +165,7 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         start_station_m: float = 0.0,
         section_length_m: float | None = None,
         reward_mode: RewardMode = "legacy",
+        racing_plan: "RacingPlan | None" = None,
     ) -> None:
         if reward_mode not in REWARD_MODES:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
@@ -179,6 +216,23 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         self.observation_fields = (
             SPA_OBSERVATION_FIELDS if varying else OBSERVATION_FIELDS
         )
+        self.racing_plan = racing_plan
+        if racing_plan is not None:
+            from formularl.spa_controller import SpaPlanLimits
+            from formularl.spa_track import SpaTrack
+
+            if not isinstance(self.track, SpaTrack):
+                raise ValueError("Plan-conditioned observations require Spa geometry.")
+            context = racing_plan.metadata["context"]
+            racing_plan.check_context(
+                self.track,
+                self.parameters,
+                self.road,
+                SpaPlanLimits(**context["expert_limits"]),
+                context["speed_ceiling_mps"],
+            )
+            self.observation_schema = SPA_PLAN_OBSERVATION_SCHEMA
+            self.observation_fields = SPA_PLAN_OBSERVATION_FIELDS
         self.model = BicycleModel(self.parameters)
         self.action_space = spaces.Box(-1, 1, shape=(2,), dtype=np.float32)
         # Exact encoding bounds for trigonometric and actuator features. Other
@@ -324,12 +378,58 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
                 self._progress_m / self._episode_distance_m,
                 (self.time_limit_s - self._elapsed_s) / self.time_limit_s,
                 *preview,
+                *self._plan_observation(),
             ),
             dtype=np.float32,
         )
         if not np.isfinite(observation).all():
             raise RuntimeError("The driving state produced a nonfinite observation.")
         return observation
+
+    def _plan_observation(self) -> tuple[float, ...]:
+        plan = self.racing_plan
+        if plan is None:
+            return ()
+        state, position = self._state, self._position
+        frame = position.frame
+        station = frame.station_m
+        offset, heading = plan.course(station)
+        heading_error = state.heading_rad - heading
+        assert self._surface is not None
+        vx, vy, _ = surface_motion(state, self._surface.height_derivatives).velocity_xyz
+        tangential_speed = cos(heading) * vx + sin(heading) * vy
+        stations = (station + np.array((0, *SPA_PLAN_LOOKAHEAD_M))) % plan.period
+        curvature = np.interp(stations, plan.station, plan.curvature)
+        speeds = np.sqrt(np.interp(stations, plan.station, plan.speed_squared))
+        acceleration = plan.acceleration_at(station)
+        fields = [
+            offset / 6,
+            (position.lateral_m - offset) * cos(heading - frame.heading_rad) / 6,
+            sin(heading_error),
+            cos(heading_error),
+            curvature[0] / 0.02,
+            speeds[0] / 80,
+            (speeds[0] - tangential_speed) / 80,
+            acceleration / 15,
+            (frame.left_limit_m - offset) / 6,
+            (offset - frame.right_limit_m) / 6,
+        ]
+        for s, k, speed in zip(stations[1:], curvature[1:], speeds[1:], strict=True):
+            future_offset, future_heading = plan.course(s)
+            future_frame = self.track.frame(s)
+            delta = future_heading - heading
+            fields.extend(
+                (
+                    (future_offset - offset) / 6,
+                    sin(delta),
+                    cos(delta),
+                    k / 0.02,
+                    speed / 80,
+                    (future_frame.left_limit_m - future_offset) / 6,
+                    (future_offset - future_frame.right_limit_m) / 6,
+                )
+            )
+        return tuple(fields)
 
     def _info(self) -> dict[str, Any]:
         state, pos = self._state, self._position
