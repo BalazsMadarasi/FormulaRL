@@ -1,0 +1,33 @@
+# High-speed braking stability training scenarios.
+protocol = "spa-milestone9-braking-collection-v1"
+time_limit_s = 60.0
+
+[[scenario]]
+name = "braking-long-approach"
+seed = 89401
+options = { start_station_m = 5700.0, speed_mps = 15.0, lateral_offset_m = 0.35, heading_error_rad = 0.005, section_length_m = 1300.0 }
+
+[[scenario]]
+name = "braking-long-approach-perturbed"
+seed = 89402
+options = { start_station_m = 5740.0, speed_mps = 17.0, lateral_offset_m = -0.3, heading_error_rad = -0.012, section_length_m = 1250.0 }
+
+[[scenario]]
+name = "braking-fast-approach"
+seed = 89403
+options = { start_station_m = 6400.0, speed_mps = 65.0, lateral_offset_m = 0.1, heading_error_rad = 0.0, section_length_m = 650.0 }
+
+[[scenario]]
+name = "braking-fast-offset"
+seed = 89404
+options = { start_station_m = 6420.0, speed_mps = 62.0, lateral_offset_m = -0.2, heading_error_rad = 0.008, section_length_m = 630.0 }
+
+[[scenario]]
+name = "braking-entry"
+seed = 89405
+options = { start_station_m = 6500.0, speed_mps = 64.0, lateral_offset_m = 0.15, heading_error_rad = -0.008, section_length_m = 550.0 }
+
+[[scenario]]
+name = "braking-mid-zone"
+seed = 89406
+options = { start_station_m = 6550.0, speed_mps = 54.0, lateral_offset_m = -0.1, heading_error_rad = 0.005, section_length_m = 500.0 }

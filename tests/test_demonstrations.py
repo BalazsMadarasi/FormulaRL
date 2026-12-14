@@ -1,3 +1,6 @@
+import json
+import sys
+
 import numpy as np
 import pytest
 
@@ -5,6 +8,7 @@ from formularl.demonstrations import DemonstrationCase, ExpertNoise, collect_epi
 from formularl.driving_env import FormulaDrivingEnv
 from formularl.spa_controller import SpaController
 from formularl.spa_track import DEFAULT_SPA_GEOMETRY, SpaTrack
+from scripts.generate_demonstrations import main as generate_demonstrations
 
 
 @pytest.fixture(scope="module")
@@ -68,3 +72,67 @@ def test_noise_perturbs_execution_and_is_held_across_decisions(spa):
         rows["executed_actions"], np.clip(rows["expert_actions"] + noise, -1, 1)
     )
     assert not rows["expert_executed"].any()
+
+
+def test_yaw_takeover_labels_learner_states_before_intervening(spa):
+    env, expert = spa
+    case = DemonstrationCase("yaw recovery", 20, "train", {})
+
+    def learner(observation):
+        return np.array([-0.8, 0.1], dtype=np.float32)
+
+    summary, rows = collect_episode(
+        env,
+        expert,
+        case,
+        learner=learner,
+        takeover_yaw_rate_rad_s=0.1,
+        takeover_steps=2,
+    )
+    event = summary["takeovers"][0]
+    assert event["step"] == 1
+    assert event["high_yaw"] and event["yaw_rate_rad_s"] < -0.1
+    np.testing.assert_array_equal(rows["expert_executed"], [False, True, True])
+    np.testing.assert_array_equal(rows["executed_actions"][0], learner(None))
+    np.testing.assert_array_equal(
+        rows["executed_actions"][1:], rows["expert_actions"][1:]
+    )
+
+
+def test_named_collection_records_the_protocol_and_exact_reset(
+    spa, tmp_path, monkeypatch
+):
+    protocol = tmp_path / "starts.toml"
+    protocol.write_text(
+        'protocol = "named-start-smoke"\n'
+        "time_limit_s = 0.1\n"
+        "[[scenario]]\n"
+        'name = "slow"\n'
+        "seed = 42\n"
+        "options = { start_station_m = 260.0, speed_mps = 12.0, section_length_m = 1.0 }\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "collection"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate_demonstrations",
+            "--scenarios",
+            str(protocol),
+            "--output-dir",
+            str(output),
+            "--workers",
+            "1",
+        ],
+    )
+    generate_demonstrations()
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["time_limit_s"] == 0.1
+    assert manifest["scenario_protocol"]["protocol"] == "named-start-smoke"
+    assert str(protocol) in manifest["regeneration_arguments"]
+    (episode,) = manifest["episodes"]
+    assert episode["split"] == "train"
+    assert episode["spawn_station_m"] == 260.0
+    assert episode["initial_speed_mps"] == 12.0
+    assert episode["outcome"] == "section_complete"

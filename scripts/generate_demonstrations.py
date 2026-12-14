@@ -48,9 +48,14 @@ Collection = tuple[dict[str, Any], dict[str, np.ndarray]]
 
 
 def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
+    ceiling = args.expert_settings.get("speed_ceiling_mps", 50.0)
+    if args.scenarios is not None:
+        return [
+            DemonstrationCase(case.name, case.seed, "train", case.options, ceiling)
+            for case in args.scenario_cases
+        ]
     seed = args.seed
     rng = np.random.default_rng(seed)
-    ceiling = args.expert_settings.get("speed_ceiling_mps", 50.0)
     cases = (
         [DemonstrationCase("default", seed, "train", {}, ceiling)] if args.laps else []
     )
@@ -105,6 +110,8 @@ def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
 class RolloutWorker:
     def __init__(self, args: argparse.Namespace):
         config = load_config(args.config)
+        if args.scenarios is not None:
+            config = replace(config, time_limit_s=args.scenario_horizon)
         self.env = make_driving_env(config, evaluation=True)
         if not isinstance(self.env.track, SpaTrack):
             raise TypeError("Expert demonstration collection requires Spa geometry.")
@@ -114,6 +121,7 @@ class RolloutWorker:
         self.expert_probability = args.expert_probability
         self.takeover_clearance_m = args.takeover_clearance_m
         self.takeover_speed_mps = args.takeover_speed_mps
+        self.takeover_yaw_rate_rad_s = args.takeover_yaw_rate_rad_s
         self.takeover_steps = args.takeover_steps
         self.noise = args.noise
         self.learner: Learner | None = None
@@ -173,6 +181,7 @@ class RolloutWorker:
             expert_probability=self.expert_probability,
             takeover_clearance_m=self.takeover_clearance_m,
             takeover_speed_mps=self.takeover_speed_mps,
+            takeover_yaw_rate_rad_s=self.takeover_yaw_rate_rad_s,
             takeover_steps=self.takeover_steps,
             noise=self.noise,
         )
@@ -227,23 +236,30 @@ def write_dataset(
         str(args.config),
         "--output-dir",
         str(args.output_dir),
-        "--seed",
-        str(args.seed),
         "--workers",
         str(args.workers),
-        "--laps",
-        str(args.laps),
-        "--section-length-m",
-        str(args.section_length_m),
-        "--section-min-start-speed-mps",
-        str(args.section_min_start_speed_mps),
-        "--section-max-start-speed-mps",
-        str(args.section_max_start_speed_mps),
-        "--sections-per-station",
-        str(args.sections_per_station),
-        "--focus-stations",
-        *map(str, args.focus_stations),
     ]
+    if args.scenarios is None:
+        argv.extend(
+            (
+                "--seed",
+                str(args.seed),
+                "--laps",
+                str(args.laps),
+                "--section-length-m",
+                str(args.section_length_m),
+                "--section-min-start-speed-mps",
+                str(args.section_min_start_speed_mps),
+                "--section-max-start-speed-mps",
+                str(args.section_max_start_speed_mps),
+                "--sections-per-station",
+                str(args.sections_per_station),
+                "--focus-stations",
+                *map(str, args.focus_stations),
+            )
+        )
+    else:
+        argv.extend(("--scenarios", str(args.scenarios)))
     if args.compare_expert_ceiling:
         argv.extend(
             (
@@ -269,6 +285,8 @@ def write_dataset(
         argv.extend(("--takeover-clearance-m", str(args.takeover_clearance_m)))
     if args.takeover_speed_mps is not None:
         argv.extend(("--takeover-speed-mps", str(args.takeover_speed_mps)))
+    if args.takeover_yaw_rate_rad_s is not None:
+        argv.extend(("--takeover-yaw-rate-rad-s", str(args.takeover_yaw_rate_rad_s)))
     if args.takeover_steps is not None:
         argv.extend(("--takeover-steps", str(args.takeover_steps)))
     if args.train_only:
@@ -301,7 +319,12 @@ def write_dataset(
         "action_fields": ("normalized_steering", "signed_throttle_and_brake"),
         "control_interval_s": CONTROL_DT_S,
         "physics_interval_s": PHYSICS_DT_S,
-        "time_limit_s": config.time_limit_s,
+        "time_limit_s": config.time_limit_s
+        if args.scenarios is None
+        else args.scenario_horizon,
+        "scenario_protocol": None
+        if args.scenarios is None
+        else {**_fingerprint(args.scenarios), "protocol": args.scenario_protocol},
         "collection_mode": "expert" if args.learner is None else "corrective",
         "expert_action_noise": None
         if args.noise is None
@@ -332,11 +355,13 @@ def write_dataset(
             else args.expert_probability,
             "takeover_below_clearance_m": args.takeover_clearance_m,
             "takeover_below_forward_speed_mps": args.takeover_speed_mps,
+            "takeover_at_abs_yaw_rate_rad_s": args.takeover_yaw_rate_rad_s,
             "takeover_steps": args.takeover_steps,
             "takeover_until_episode_end": args.takeover_steps is None
             and (
                 args.takeover_clearance_m is not None
                 or args.takeover_speed_mps is not None
+                or args.takeover_yaw_rate_rad_s is not None
             ),
             "mixing_seed_sequence": "[episode_seed, 17]",
         },
@@ -363,7 +388,7 @@ def write_dataset(
         "dataset": _fingerprint(dataset),
         "regeneration_arguments": argv,
         "regeneration_command_powershell": command,
-        "collection_seed": args.seed,
+        "collection_seed": args.seed if args.scenarios is None else None,
         "collection_workers": args.workers,
         "collection_wall_s": wall_s,
         "working_set_per_worker_mib": max(
@@ -410,6 +435,11 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=1707)
     parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument(
+        "--scenarios",
+        type=Path,
+        help="Collect only the named TOML resets with its time limit, for training only.",
+    )
     parser.add_argument("--laps", type=int, default=12)
     parser.add_argument("--section-length-m", type=float, default=450.0)
     parser.add_argument("--section-min-start-speed-mps", type=float, default=12.0)
@@ -440,11 +470,39 @@ def main() -> None:
     parser.add_argument("--takeover-clearance-m", type=float)
     parser.add_argument("--takeover-speed-mps", type=float)
     parser.add_argument(
+        "--takeover-yaw-rate-rad-s",
+        type=float,
+        help="Trigger expert takeover at or above this absolute yaw rate.",
+    )
+    parser.add_argument(
         "--takeover-steps",
         type=int,
         help="Return control to the learner after this many expert decisions.",
     )
     args = parser.parse_args()
+    if args.scenarios is not None:
+        from formularl.training_eval import load_evaluation_protocol
+
+        try:
+            (
+                args.scenario_protocol,
+                args.scenario_horizon,
+                args.scenario_cases,
+            ) = load_evaluation_protocol(args.scenarios)
+            if args.scenario_horizon < CONTROL_DT_S:
+                raise ValueError("The scenario time limit must allow a control step.")
+            if args.compare_expert_ceiling:
+                raise ValueError("Choose named scenarios or generated ceiling probes.")
+            if args.profile_section_starts and any(
+                "section_length_m" in case.options
+                and not {"start_station_m", "speed_mps"} <= case.options.keys()
+                for case in args.scenario_cases
+            ):
+                raise ValueError(
+                    "A capped section needs an explicit station and speed."
+                )
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
     args.expert_settings = {}
     if args.expert_settings_file is not None:
         try:
@@ -492,8 +550,13 @@ def main() -> None:
         parser.error(
             "Section start speeds must be ordered within the moving-start domain."
         )
-    takeover_condition = (
-        args.takeover_clearance_m is not None or args.takeover_speed_mps is not None
+    takeover_condition = any(
+        threshold is not None
+        for threshold in (
+            args.takeover_clearance_m,
+            args.takeover_speed_mps,
+            args.takeover_yaw_rate_rad_s,
+        )
     )
     if args.learner is None and (args.expert_probability or takeover_condition):
         parser.error("Mixing and takeover options require a learner checkpoint.")

@@ -50,6 +50,7 @@ def collect_episode(
     expert_probability: float = 0.0,
     takeover_clearance_m: float | None = None,
     takeover_speed_mps: float | None = None,
+    takeover_yaw_rate_rad_s: float | None = None,
     takeover_steps: int | None = None,
     noise: ExpertNoise | None = None,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
@@ -62,6 +63,10 @@ def collect_episode(
         not np.isfinite(takeover_speed_mps) or takeover_speed_mps <= 0
     ):
         raise ValueError("Expert takeover speed must be positive and finite.")
+    if takeover_yaw_rate_rad_s is not None and (
+        not np.isfinite(takeover_yaw_rate_rad_s) or takeover_yaw_rate_rad_s <= 0
+    ):
+        raise ValueError("Expert takeover yaw rate must be positive and finite.")
     if takeover_steps is not None and takeover_steps < 1:
         raise ValueError("Expert takeover must last at least one decision.")
     if noise is not None and learner is not None:
@@ -90,10 +95,14 @@ def collect_episode(
             takeover_clearance_m is not None and clearance < takeover_clearance_m
         )
         low_speed = takeover_speed_mps is not None and state.u_mps < takeover_speed_mps
+        high_yaw = (
+            takeover_yaw_rate_rad_s is not None
+            and abs(state.yaw_rate_rad_s) >= takeover_yaw_rate_rad_s
+        )
         if (
             learner is not None
             and step >= takeover_until
-            and (low_clearance or low_speed)
+            and (low_clearance or low_speed or high_yaw)
         ):
             takeover_until = (
                 float("inf") if takeover_steps is None else step + takeover_steps
@@ -103,6 +112,8 @@ def collect_episode(
                     "step": step,
                     "low_clearance": low_clearance,
                     "low_speed": low_speed,
+                    "high_yaw": high_yaw,
+                    "yaw_rate_rad_s": state.yaw_rate_rad_s,
                     "forward_speed_mps": state.u_mps,
                 }
             )

@@ -1,0 +1,78 @@
+# Fixed starts for expert and corrective collection. All episodes are train-only.
+protocol = "spa-milestone9-recovery-collection-v1"
+time_limit_s = 60.0
+
+[[scenario]]
+name = "la-source-exit-slow"
+seed = 89201
+options = { start_station_m = 253.0, speed_mps = 10.5, lateral_offset_m = -0.4, heading_error_rad = 0.02, section_length_m = 160.0 }
+
+[[scenario]]
+name = "la-source-exit-offset"
+seed = 89202
+options = { start_station_m = 264.0, speed_mps = 13, lateral_offset_m = -0.65, heading_error_rad = -0.022, section_length_m = 170.0 }
+
+[[scenario]]
+name = "la-source-exit-faster"
+seed = 89203
+options = { start_station_m = 246.0, speed_mps = 18, lateral_offset_m = 0.4, heading_error_rad = 0.022, section_length_m = 185.0 }
+
+[[scenario]]
+name = "kemmel-recovery-slow"
+seed = 89204
+options = { start_station_m = 1337.0, speed_mps = 15, lateral_offset_m = -0.4, heading_error_rad = -0.038, section_length_m = 200.0 }
+
+[[scenario]]
+name = "kemmel-recovery-offset"
+seed = 89205
+options = { start_station_m = 1356.0, speed_mps = 24, lateral_offset_m = 0.47, heading_error_rad = 0.02, section_length_m = 190.0 }
+
+[[scenario]]
+name = "kemmel-recovery-faster"
+seed = 89206
+options = { start_station_m = 1344.0, speed_mps = 27, lateral_offset_m = 0.2, heading_error_rad = -0.024, section_length_m = 220.0 }
+
+[[scenario]]
+name = "mid-sector-slow"
+seed = 89207
+options = { start_station_m = 4173.0, speed_mps = 10.5, lateral_offset_m = 0.4, heading_error_rad = 0.032, section_length_m = 170.0 }
+
+[[scenario]]
+name = "mid-sector-offset"
+seed = 89208
+options = { start_station_m = 4192.0, speed_mps = 13, lateral_offset_m = -0.48, heading_error_rad = -0.035, section_length_m = 170.0 }
+
+[[scenario]]
+name = "mid-sector-faster"
+seed = 89209
+options = { start_station_m = 4181.0, speed_mps = 18, lateral_offset_m = 0.54, heading_error_rad = 0.016, section_length_m = 180.0 }
+
+[[scenario]]
+name = "fast-sector-slow"
+seed = 89210
+options = { start_station_m = 5123.0, speed_mps = 12, lateral_offset_m = 0.5, heading_error_rad = 0.035, section_length_m = 175.0 }
+
+[[scenario]]
+name = "fast-sector-offset"
+seed = 89211
+options = { start_station_m = 5138.0, speed_mps = 15.5, lateral_offset_m = -0.35, heading_error_rad = -0.026, section_length_m = 160.0 }
+
+[[scenario]]
+name = "fast-sector-faster"
+seed = 89212
+options = { start_station_m = 5117.0, speed_mps = 18.5, lateral_offset_m = 0.3, heading_error_rad = 0.012, section_length_m = 185.0 }
+
+[[scenario]]
+name = "chicane-approach-slow"
+seed = 89213
+options = { start_station_m = 6347.0, speed_mps = 15, lateral_offset_m = -0.42, heading_error_rad = -0.036, section_length_m = 155.0 }
+
+[[scenario]]
+name = "chicane-approach-offset"
+seed = 89214
+options = { start_station_m = 6366.0, speed_mps = 23, lateral_offset_m = 0.32, heading_error_rad = 0.034, section_length_m = 150.0 }
+
+[[scenario]]
+name = "chicane-approach-faster"
+seed = 89215
+options = { start_station_m = 6354.0, speed_mps = 27, lateral_offset_m = -0.23, heading_error_rad = -0.015, section_length_m = 195.0 }
