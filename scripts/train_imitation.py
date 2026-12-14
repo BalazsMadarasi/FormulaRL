@@ -25,6 +25,12 @@ def main() -> None:
     parser.add_argument("--corrective-weight", type=float, default=1)
     parser.add_argument("--checkpoint-every", type=int, default=0)
     parser.add_argument(
+        "--steering-sequence-weight",
+        type=float,
+        default=0.0,
+        help="Match expert steering second differences on consecutive fast straight decisions.",
+    )
+    parser.add_argument(
         "--retain-parent-fraction",
         type=float,
         default=0.0,
@@ -58,6 +64,7 @@ def main() -> None:
         recovery_normalization=args.recovery_normalization,
         checkpoint_every=args.checkpoint_every,
         retain_parent_fraction=args.retain_parent_fraction,
+        steering_sequence_weight=args.steering_sequence_weight,
     )
     print(
         f"Best validation actor {Path(config.output_dir) / result['best_checkpoint']}"

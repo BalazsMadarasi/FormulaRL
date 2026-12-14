@@ -1,0 +1,8 @@
+# Development replay of the failed section from the consumed Milestone 9 suite.
+protocol = "spa-milestone10a-chicane-regression-v1"
+time_limit_s = 300.0
+
+[[scenario]]
+name = "chicane-approach-through-seam"
+seed = 914140016
+options = { start_station_m = 6307.406390, speed_mps = 59.548897, lateral_offset_m = 0.239065, heading_error_rad = 0.014707, section_length_m = 850.0 }

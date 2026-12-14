@@ -32,6 +32,10 @@ from formularl.training_config import TrainingConfig, profile_path, spa_geometry
 EPISODE_CONTEXT = tuple(
     SPA_OBSERVATION_FIELDS.index(field) for field in ("lap_progress", "time_remaining")
 )
+STEERING_SEQUENCE_FIELDS = tuple(
+    SPA_OBSERVATION_FIELDS.index(field) for field in ("curvature_now", "curvature_15m")
+)
+STEERING_SEQUENCE_SCALE = 0.02
 # Near-perfect expert traces can make the observation transform clip modest
 # recovery deviations. These standard deviations use the units of spa-v1.
 RECOVERY_STD_FLOORS = {
@@ -46,7 +50,9 @@ RECOVERY_STD_FLOORS = {
 }
 
 
-def _read_dataset(path: Path, config: TrainingConfig) -> tuple[dict, list[NDArray]]:
+def _read_dataset(
+    path: Path, config: TrainingConfig, use_steering_sequences: bool
+) -> tuple[dict, list[NDArray], NDArray, NDArray]:
     manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
     archive_path = path / "decisions.npz"
     expected_hashes = {
@@ -71,6 +77,8 @@ def _read_dataset(path: Path, config: TrainingConfig) -> tuple[dict, list[NDArra
         episode = archive["episode_id"]
         training = archive["train_mask"]
         validation = archive["validation_mask"]
+        if use_steering_sequences:
+            steps = archive["step_index"]
     rows = len(observations)
     if (
         observations.shape != (rows, len(SPA_OBSERVATION_FIELDS))
@@ -91,12 +99,41 @@ def _read_dataset(path: Path, config: TrainingConfig) -> tuple[dict, list[NDArra
         raise ValueError(
             f"Invalid observations, actions or episode split in {archive_path}."
         )
-    return manifest, [
+    centers = np.empty(0, dtype=np.int64)
+    steering_targets = np.empty(0, dtype=np.float32)
+    if use_steering_sequences:
+        if steps.shape != (rows,) or not np.issubdtype(steps.dtype, np.integer):
+            raise ValueError(f"Invalid demonstration step indexes in {archive_path}.")
+        eligible = (
+            training
+            & (observations[:, 0] >= 55 / 80)
+            & (np.abs(observations[:, STEERING_SEQUENCE_FIELDS]) <= 0.001 / 0.02).all(
+                axis=1
+            )
+        )
+        # All three decisions must be consecutive in one episode and in the fit split.
+        adjacent = (episode[1:] == episode[:-1]) & (steps[1:] - steps[:-1] == 1)
+        centers = (
+            np.flatnonzero(
+                eligible[:-2]
+                & eligible[1:-1]
+                & eligible[2:]
+                & adjacent[:-1]
+                & adjacent[1:]
+            )
+            + 1
+        )
+        steering_targets = (
+            actions[centers - 1, 0] - 2 * actions[centers, 0] + actions[centers + 1, 0]
+        )
+        centers = np.searchsorted(np.flatnonzero(training), centers)
+    data = [
         observations[training],
         actions[training],
         observations[validation],
         actions[validation],
     ]
+    return manifest, data, centers, steering_targets
 
 
 def _action_loss(mean: torch.Tensor, expert: torch.Tensor) -> torch.Tensor:
@@ -152,6 +189,7 @@ def fit_actor(
     recovery_normalization: bool = False,
     checkpoint_every: int = 0,
     retain_parent_fraction: float = 0.0,
+    steering_sequence_weight: float = 0.0,
 ) -> dict:
     """Fit Gaussian means, retaining standard PPO prediction and bundle semantics."""
     if (
@@ -167,10 +205,25 @@ def fit_actor(
         or checkpoint_every < 0
         or not 0 <= retain_parent_fraction <= 1
         or (retain_parent_fraction and (initialize_actor is None or len(datasets) < 2))
+        or not 0 <= steering_sequence_weight <= 1
     ):
         raise ValueError("Use normalized Spa PPO, data and valid supervised settings.")
     started = perf_counter()
-    loaded = [_read_dataset(path, config) for path in datasets]
+    archives = [
+        _read_dataset(path, config, bool(steering_sequence_weight)) for path in datasets
+    ]
+    loaded = [(manifest, data) for manifest, data, _, _ in archives]
+    sequence_offsets = np.cumsum([0, *(len(data[0]) for _, data in loaded)])
+    centers = np.concatenate(
+        [
+            indexes + offset
+            for (_, _, indexes, _), offset in zip(
+                archives, sequence_offsets[:-1], strict=True
+            )
+        ]
+    )
+    if steering_sequence_weight and not len(centers):
+        raise ValueError("Steering sequence loss requires eligible training sequences.")
     if retain_parent_fraction and loaded[-1][0].get("collection_mode") != "corrective":
         raise ValueError("Parent retention requires a final corrective dataset.")
     train_obs = np.concatenate([data[0] for _, data in loaded])
@@ -224,6 +277,16 @@ def fit_actor(
     }
     if initialize_actor is not None:
         metadata["imitation"]["normalization_fit"] = "source checkpoint"
+    if steering_sequence_weight:
+        metadata["imitation"]["steering_sequence"] = {
+            "weight": steering_sequence_weight,
+            "scale": STEERING_SEQUENCE_SCALE,
+            "target": "expert steering second difference over three consecutive decisions",
+            "min_forward_speed_mps": 55,
+            "max_abs_curvature_inv_m_at_0_and_15m": 0.001,
+            "training_sequences": len(centers),
+            "sequences_per_dataset": [len(item[2]) for item in archives],
+        }
     _json_write(output / "metadata.json", metadata)
     with ExitStack() as stack:
         normalization_path = (
@@ -304,6 +367,15 @@ def fit_actor(
                     targets.lerp_(parent_actions.clamp(-1, 1), retain_parent_fraction)
             metadata["imitation"]["retained_parent_decisions"] = retained
             _json_write(output / "metadata.json", metadata)
+        if steering_sequence_weight:
+            steering_x = torch.as_tensor(
+                centers[:, None] + np.arange(-1, 2), device=device
+            )
+            steering_y = torch.as_tensor(
+                np.concatenate([targets for _, _, _, targets in archives]),
+                device=device,
+            )
+            sequence_rng = torch.Generator(device=device).manual_seed(config.seed)
         writer = stack.enter_context(SummaryWriter(str(output / "tensorboard")))
         history = []
         best_loss = float("inf")
@@ -339,9 +411,27 @@ def fit_actor(
                 )
                 order = cycle[torch.randperm(len(cycle), device=device, generator=rng)]
             policy.set_training_mode(True)
-            for batch in order.split(batch_size):
+            batches = order.split(batch_size)
+            if steering_sequence_weight:
+                sequence_order = torch.randperm(
+                    len(steering_x), device=device, generator=sequence_rng
+                )
+                sequence_batches = sequence_order.tensor_split(len(batches))
+                sequence_error = torch.zeros((), device=device)
+            for index, batch in enumerate(batches):
                 mean = policy.get_distribution(train_x[batch]).mode()
                 loss = _action_loss(mean, train_y[batch])
+                if steering_sequence_weight and len(
+                    sequence_batch := sequence_batches[index]
+                ):
+                    states = train_x[steering_x[sequence_batch].flatten()]
+                    steering = policy.get_distribution(states).mode()[:, 0]
+                    delta = steering.reshape(-1, 3).diff(n=2).flatten()
+                    error = (
+                        (delta - steering_y[sequence_batch]) / STEERING_SEQUENCE_SCALE
+                    ).square()
+                    loss = loss + steering_sequence_weight * error.mean()
+                    sequence_error += error.detach().sum()
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 optimizer.step()
@@ -353,6 +443,10 @@ def fit_actor(
                 "train": _metrics(model, train_x, train_y),
                 "validation": _metrics(model, val_x, val_y),
             }
+            if steering_sequence_weight:
+                row["train"]["steering_sequence_scaled_mse"] = float(
+                    sequence_error / len(steering_x)
+                )
             history.append(row)
             for split in ("train", "validation"):
                 for name, value in row[split].items():
