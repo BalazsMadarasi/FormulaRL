@@ -88,10 +88,10 @@ def benchmark_case(case: str, timesteps: int, env_steps: int) -> dict[str, Any]:
     import numpy as np
     import stable_baselines3
     import torch
-    from formularl.training import configure_torch, make_model, make_vec_env
     from stable_baselines3.common.callbacks import BaseCallback
     from stable_baselines3.common.vec_env import VecEnvWrapper
 
+    from formularl.training import configure_torch, make_model, make_vec_env
     from formularl.training_config import PPOConfig, SACConfig, TrainingConfig
     from formularl.training_eval import evaluate_policy
 
