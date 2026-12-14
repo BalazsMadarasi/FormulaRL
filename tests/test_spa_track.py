@@ -7,6 +7,14 @@ import pytest
 from scipy.interpolate import CubicSpline
 
 from formularl.spa_controller import SpaController, SpaPlanLimits
+from formularl.spa_racing_line import (
+    Footprint,
+    StationGrid,
+    has_crossing,
+    periodic_basis,
+    seam_report,
+)
+from formularl.spa_speed_profile import cyclic_speed_squared
 from formularl.spa_track import DEFAULT_SPA_GEOMETRY, SpaTrack
 from formularl.vehicle_forces import RoadPlane, VehicleParameters
 
@@ -70,6 +78,63 @@ def test_spa_controller_pace_limits_change_periodic_plan():
         SpaPlanLimits(braking_mps2=0)
     with pytest.raises(ValueError, match="capacity fraction"):
         SpaPlanLimits(tyre_capacity_fraction=1.1)
+
+
+def test_racing_line_basis_lift_and_seam():
+    track = _fixture()
+    period = track.length_m
+    coefficients = np.array([0.0, 0.6, -0.5, 0.9, 0.4, -0.2])
+    station = np.array([3.0, 87.0, period - 0.1])
+    ds = 1e-3
+    basis, _ = periodic_basis(station, period, len(coefficients))
+    np.testing.assert_allclose(basis[0].sum(axis=1), 1)
+    grid = StationGrid(track, 4, len(coefficients), Footprint(), stations=station)
+    line = grid.line(coefficients)
+    nearby = [
+        StationGrid(
+            track, 4, len(coefficients), Footprint(), stations=station + shift
+        ).line(coefficients)
+        for shift in (-ds, ds)
+    ]
+    difference = (nearby[1].position - nearby[0].position) / (2 * ds)
+    np.testing.assert_allclose(
+        difference, line.metric[:, None] * line.tangent, atol=1e-7
+    )
+    seam_grid = StationGrid(
+        track,
+        4,
+        len(coefficients),
+        Footprint(),
+        stations=period + ds * np.array([-2, -1, 1, 2]),
+    )
+    assert seam_report(seam_grid.line(coefficients))["seam_continuous"]
+    assert has_crossing(np.array([[0, 0], [1, 1], [1, 0], [0, 1]]))
+    assert not has_crossing(np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
+
+
+def test_racing_speed_envelope_propagates_through_seam():
+    caps = np.array([100.0, 400.0, 400.0, 400.0])
+    speeds = np.linspace(10, 20, 11)
+    distance = np.full(4, 10.0)
+    accel = np.full((len(speeds), 4), 2.0)
+    brake = np.full_like(accel, 3.0)
+    squared, sweeps = cyclic_speed_squared(caps, accel, brake, speeds, distance)
+    assert squared.tolist() == [100.0, 140.0, 180.0, 160.0]
+    assert sweeps >= 2
+
+
+def test_speed_local_pass_approaches_terminal_without_using_low_speed_limits():
+    caps = np.array([900.0, 1600.0, 1600.0, 1600.0])
+    speeds = np.array([10.0, 20.0, 30.0, 40.0])
+    distance = np.array([50.0, 100.0, 100.0, 100.0])
+    acceleration = np.broadcast_to(np.array([1.0, 6.0, 6.0, 0.0])[:, None], (4, 4))
+    braking = np.full((4, 4), 9.0)
+    squared, _ = cyclic_speed_squared(
+        caps, acceleration, braking, speeds, distance, local=True
+    )
+    assert squared[1] == pytest.approx((900 * 700 + 600 * 1600) / 1300, abs=0.01)
+    assert np.all(np.diff(squared) > 0)
+    assert squared[-1] < 1600
 
 
 def test_surface_derivatives_and_seam():

@@ -1,0 +1,15 @@
+[planner]
+knot_spacing_m = 10.0
+profile_spacing_m = 2.0
+audit_spacing_m = 0.5
+speed_step_mps = 0.5
+curvature_iterations = 100
+time_trials = 8
+time_step_m = 0.30
+
+[footprint]
+# Provisional horizontal envelope about the CG, for planning only.
+half_width_m = 1.0
+front_m = 2.8
+rear_m = 2.8
+paint_margin_m = 0.5

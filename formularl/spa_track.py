@@ -203,6 +203,29 @@ class SpaTrack:
         station, index, t = self._span(station_m)
         return self._frame(station, index, t, self._horizontal(index, t))
 
+    def station_derivatives(self, station_m: float) -> tuple[float, ...]:
+        """Return XY metric, its derivative, curvature derivative, and Z/bank derivatives."""
+        _, index, t = self._span(station_m)
+        _, _, tx, ty, curvature, metric, metric_derivative = self._horizontal(index, t)
+        x, y, z = self._xyz[index]
+        curvature_derivative = (
+            tx * _third(y, t) - ty * _third(x, t)
+        ) / metric**2 - 3 * curvature * metric_derivative / metric
+        b1 = b2 = 0.0
+        if self.historical_bank:
+            a, d, e, _ = self._profiles[index][2]
+            b1 = (3 * a * t + 2 * d) * t + e
+            b2 = 6 * a * t + 2 * d
+        return (
+            metric,
+            metric_derivative,
+            curvature_derivative,
+            _first(z, t),
+            _second(z, t),
+            b1,
+            b2,
+        )
+
     def reference_station(self, station_m: float) -> float:
         """Map wrapped simulation XY metres to wrapped frozen 3D metres."""
         _, index, t = self._span(station_m)
