@@ -1,0 +1,679 @@
+"""Run a sequential FormulaRL experiment from a TOML recipe."""
+
+import argparse
+import glob
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from hashlib import file_digest
+from importlib.metadata import PackageNotFoundError, version
+from math import isclose, isfinite
+from pathlib import Path
+from statistics import median
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULES = {
+    "collect": "generate_demonstrations",
+    "imitation": "train_imitation",
+    "train": "train_agent",
+    "evaluate": "evaluate_agent",
+}
+CHECKPOINT_OPTIONS = {
+    "resume",
+    "initialize_actor",
+    "initialize_critic",
+    "checkpoint",
+    "learner",
+}
+FILE_OPTIONS = {"config", "scenarios", "expert_settings"}
+PROVENANCE_OPTIONS = CHECKPOINT_OPTIONS | FILE_OPTIONS | {"data", "circuit"}
+PROFILE_FILES = {
+    "calibrated": "configs/formula_vehicle_calibrated_spa.toml",
+    "nominal": "configs/formula_vehicle.toml",
+}
+RECEIPT = ".experiment-step.json"
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_toml(path):
+    with path.open("rb") as stream:
+        return tomllib.load(stream)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def write_json(path, value):
+    pending = path.with_suffix(".pending")
+    pending.write_text(
+        json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
+    pending.replace(path)
+
+
+def safe_name(name):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name) or name.endswith("."):
+        raise ValueError(f"Invalid step or suite name {name!r}")
+    return name
+
+
+def inside(root, relative):
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root.resolve()) or path == root.resolve():
+        raise ValueError(f"Expected a path inside {root}, got {relative}")
+    return path
+
+
+def checkpoint_files(path):
+    manifest_path = path / "manifest.json"
+    manifest = read_json(manifest_path)
+    files = manifest["files"]
+    if "model.zip" not in files:
+        raise ValueError(f"Missing model.zip in {manifest_path}")
+    for name, size in files.items():
+        data = inside(path, name)
+        if data.stat().st_size != size:
+            raise ValueError(f"Wrong size for checkpoint file {data}")
+    return [manifest_path, *(path / name for name in files)]
+
+
+def input_files(kind, options):
+    paths = [Path(options[key]) for key in FILE_OPTIONS & options.keys()]
+    if kind in {"collect", "imitation"} and "config" not in options:
+        paths.append(Path("configs/training/spa_initial.toml"))
+    for key in CHECKPOINT_OPTIONS & options.keys():
+        paths.extend(checkpoint_files(Path(options[key])))
+    datasets = options.get("data", [])
+    for item in [datasets] if isinstance(datasets, str) else datasets:
+        dataset = Path(item)
+        paths.extend((dataset / "manifest.json", dataset / "decisions.npz"))
+    if kind == "evaluate" and "checkpoint" in options:
+        config = read_json(Path(options["checkpoint"]) / "manifest.json")["config"]
+    elif "config" in options:
+        config = read_toml(Path(options["config"]))
+    elif kind == "train" and "resume" in options:
+        config = read_json(Path(options["resume"]) / "manifest.json")["config"]
+    elif kind in {"collect", "imitation"}:
+        config = read_toml(Path("configs/training/spa_initial.toml"))
+    else:
+        config = {}
+    paths.append(Path(PROFILE_FILES[config.get("vehicle_profile", "calibrated")]))
+    if options.get("circuit", config.get("circuit")) == "spa":
+        geometry = Path(
+            config.get("spa_geometry_path") or "outputs/spa_simulation/spa_v1.npz"
+        )
+        paths.extend((geometry, geometry.with_suffix(".manifest.json")))
+    return paths
+
+
+def output_hashes(output):
+    return {
+        path.relative_to(output).as_posix(): digest(path)
+        for path in sorted(output.rglob("*"))
+        if path.is_file() and path != output / RECEIPT
+    }
+
+
+def command(kind, options, output):
+    argv = [sys.executable, "-u", "-m", f"scripts.{MODULES[kind]}"]
+    for key, value in options.items():
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9_]*", key)
+            or "output_dir".startswith(key)
+            or key == "help"
+        ):
+            raise ValueError(f"Invalid or runner-managed option {key!r}")
+        if key not in PROVENANCE_OPTIONS and any(
+            name.startswith(key) for name in PROVENANCE_OPTIONS
+        ):
+            raise ValueError(f"Use the full recipe option name instead of {key!r}")
+        flag = "--" + key.replace("_", "-")
+        if type(value) is bool:
+            argv.append(flag if value else "--no-" + flag[2:])
+        else:
+            values = value if isinstance(value, list) else [value]
+            if not values or any(
+                type(item) not in (str, int, float) or str(item).startswith("--")
+                for item in values
+            ):
+                raise ValueError(f"Invalid value for {flag}: {value!r}")
+            argv.extend([flag, *map(str, values)])
+    return [*argv, "--output-dir", str(output)]
+
+
+def check_output(kind, output):
+    if kind == "evaluate":
+        evaluation = read_json(output / "evaluation.json")
+        if not evaluation["episodes"] or not (output / "track.csv").is_file():
+            raise ValueError(f"Missing evaluation traces in {output}")
+        for row in evaluation["episodes"]:
+            if not inside(output, row["trajectory_csv"]).is_file():
+                raise ValueError(f"Missing replay for seed {row['seed']} in {output}")
+    elif kind == "collect":
+        if (
+            not read_json(output / "manifest.json")["episodes"]
+            or not (output / "decisions.npz").is_file()
+        ):
+            raise ValueError(f"Missing demonstration decisions in {output}")
+    else:
+        summary = read_json(output / "summary.json")
+        if not summary["final_checkpoint"] or not (output / "metadata.json").is_file():
+            raise ValueError(f"Missing training results in {output}")
+        for key in ("final_checkpoint", "best_checkpoint"):
+            if summary.get(key):
+                checkpoint_files(inside(output, summary[key]))
+
+
+def episode_completed(row):
+    if row["episode_kind"] == "section":
+        return row["outcome"] == "section_complete"
+    return row["completed"]
+
+
+def comparison(reference, candidate):
+    context = (
+        "circuit",
+        "circuit_length_m",
+        "geometry_sha256",
+        "vehicle_profile",
+        "time_limit_s",
+    )
+    protocol_a = reference.get("provenance", {}).get("protocol_sha256")
+    protocol_b = candidate.get("provenance", {}).get("protocol_sha256")
+    if (
+        not protocol_a
+        or protocol_a != protocol_b
+        or any(reference[key] != candidate[key] for key in context)
+    ):
+        raise ValueError(
+            "Comparisons require the same named protocol and driving context."
+        )
+    rows_a, rows_b = (
+        {row["seed"]: row for row in run["episodes"]} for run in (reference, candidate)
+    )
+    if (
+        rows_a.keys() != rows_b.keys()
+        or len(rows_a) != len(reference["episodes"])
+        or len(rows_b) != len(candidate["episodes"])
+    ):
+        raise ValueError("Comparisons require the same unique episode seeds.")
+    pairs = []
+    for seed, a in rows_a.items():
+        b = rows_b[seed]
+        if any(
+            a[key] != b[key] for key in ("scenario", "episode_kind", "reset_options")
+        ) or any(
+            not isclose(a[key], b[key], rel_tol=0, abs_tol=1e-8)
+            for key in (
+                "start_station_m",
+                "episode_distance_m",
+                "initial_speed_mps",
+                "initial_lateral_m",
+                "initial_heading_error_rad",
+            )
+        ):
+            raise ValueError(f"Different reset for seed {seed}")
+        key = "lap_time_s" if a["episode_kind"] == "full_lap" else "section_time_s"
+        both_completed = episode_completed(a) and episode_completed(b)
+        delta = b[key] - a[key] if both_completed else None
+        pairs.append(
+            {
+                "seed": seed,
+                "scenario": a["scenario"],
+                "kind": a["episode_kind"],
+                "reference_outcome": a["outcome"],
+                "candidate_outcome": b["outcome"],
+                "reference_time_s": a[key],
+                "candidate_time_s": b[key],
+                "delta_s": delta,
+            }
+        )
+    laps = [row for row in pairs if row["kind"] == "full_lap"]
+    deltas = [row["delta_s"] for row in laps if row["delta_s"] is not None]
+    return {
+        "paired_laps": len(deltas),
+        "expected_laps": len(laps),
+        "faster_laps": sum(delta < 0 for delta in deltas),
+        "paired_median_delta_s": median(deltas)
+        if laps and len(laps) == len(deltas)
+        else None,
+        "reference_invalid_projections": sum(
+            row["projection_invalid_steps"] for row in rows_a.values()
+        ),
+        "episodes": pairs,
+    }
+
+
+def qualification(evaluation, suite):
+    result = {}
+    issues = []
+    for key, kind in (("laps", "full_lap"), ("sections", "section")):
+        episodes = [
+            row for row in evaluation["episodes"] if row["episode_kind"] == kind
+        ]
+        required = suite.get(key, len(episodes))
+        completed = sum(episode_completed(row) for row in episodes)
+        result[key] = {"completed": completed, "total": len(episodes)}
+        if completed != required or len(episodes) != required:
+            issues.append(
+                f"{key} {completed}/{len(episodes)}, expected {required}/{required}"
+            )
+    invalid = sum(row["projection_invalid_steps"] for row in evaluation["episodes"])
+    result["invalid_projections"] = invalid
+    if invalid > suite.get("max_invalid_projections", 0):
+        issues.append(f"{invalid} invalid projection steps")
+    result["failures"] = [
+        {"seed": row["seed"], "scenario": row["scenario"], "outcome": row["outcome"]}
+        for row in evaluation["episodes"]
+        if not episode_completed(row)
+    ]
+    return result, issues
+
+
+class Experiment:
+    def __init__(self, recipe_path, output_override):
+        self.recipe_path = recipe_path.resolve()
+        self.recipe = read_toml(self.recipe_path)
+        if self.recipe.get("version") != 1:
+            raise ValueError("Expected experiment recipe version = 1")
+        self.consumed = self.recipe.get("consumed", False)
+        if type(self.consumed) is not bool:
+            raise ValueError("Recipe 'consumed' must be a boolean")
+        self.output = Path(output_override or self.recipe["output_dir"]).resolve()
+        self.steps = self.recipe["step"]
+        names = [safe_name(step["name"]).casefold() for step in self.steps]
+        if not names or len(set(names)) != len(names):
+            raise ValueError("Provide unique step names")
+        self.pins = self.recipe.get("pins", {})
+        self.source = {}
+        self.packages = {}
+        self.results = {}
+
+    def expand(self, value):
+        if isinstance(value, str):
+            return value.replace("{output}", str(self.output))
+        if isinstance(value, list):
+            return [self.expand(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self.expand(item) for key, item in value.items()}
+        return value
+
+    def check_pins(self):
+        for name, expected in self.pins.items():
+            path = Path(name)
+            if digest(path) != expected:
+                raise ValueError(f"Pinned SHA-256 differs for {path}")
+
+    def invoke(self, kind, options, output, dry_run):
+        argv = command(kind, options, output)
+        if dry_run:
+            print(subprocess.list2cmdline(argv))
+            return
+        print(f"[{output.relative_to(self.output).as_posix()}] {kind}", flush=True)
+        signature = {
+            "version": 1,
+            "argv": argv,
+            "sources": self.source,
+            "python": sys.version,
+            "packages": self.packages,
+            "inputs": {
+                str(path.resolve()): digest(path)
+                for path in sorted(set(input_files(kind, options)))
+            },
+        }
+        receipt = output / RECEIPT
+        if output.exists():
+            if not receipt.is_file():
+                raise ValueError(
+                    f"{output} already exists without a completion receipt. Preserve it and choose a new output root or step name."
+                )
+            previous = read_json(receipt)
+            if previous["signature"] != signature or previous[
+                "outputs"
+            ] != output_hashes(output):
+                raise ValueError(
+                    f"Artifact provenance or file digest differs in {output}. Choose a new output root or step name."
+                )
+            check_output(kind, output)
+            print("  Reused verified artifacts", flush=True)
+            return
+        output.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(argv, cwd=ROOT, check=True)
+        check_output(kind, output)
+        if any(
+            digest(Path(path)) != expected
+            for path, expected in signature["inputs"].items()
+        ):
+            raise ValueError(f"Inputs changed while producing {output}.")
+        if any(
+            digest(ROOT / path) != expected for path, expected in self.source.items()
+        ):
+            raise ValueError(f"Sources changed while producing {output}.")
+        write_json(receipt, {"signature": signature, "outputs": output_hashes(output)})
+
+    def screen(self, step, dry_run):
+        output = inside(self.output, step["name"])
+        candidates = []
+        patterns = step.get("checkpoints", [])
+        named = step.get("candidates", {})
+        if not (patterns or named) or not step["suite"]:
+            raise ValueError("A screen needs checkpoint paths and at least one suite")
+        for name, value in named.items():
+            path = Path(value).resolve()
+            if dry_run and not path.is_dir() and path.is_relative_to(self.output):
+                print(f"[{step['name']}] Deferred checkpoint {name} at {path}")
+            else:
+                candidates.append((safe_name(name), path))
+        for pattern in patterns:
+            paths = [
+                Path(path).resolve()
+                for path in glob.glob(pattern)
+                if Path(path).is_dir()
+            ]
+            if not paths:
+                if dry_run and Path(pattern).is_relative_to(self.output):
+                    print(
+                        f"[{step['name']}] Deferred checkpoint discovery under {pattern}"
+                    )
+                else:
+                    raise ValueError(f"No checkpoints matched {pattern}")
+            candidates.extend((safe_name(path.name), path) for path in paths)
+        candidates = sorted(set(candidates))
+        suites = step["suite"]
+        names = [safe_name(suite["name"]).casefold() for suite in suites]
+        if len(set(names)) != len(names):
+            raise ValueError("Provide unique suite names")
+        for suite in suites:
+            if "max_paired_delta_s" in suite and (
+                "reference" not in suite or not isfinite(suite["max_paired_delta_s"])
+            ):
+                raise ValueError(
+                    "A pace gate needs a finite threshold and a reference evaluation"
+                )
+            if "min_faster_laps" in suite and "reference" not in suite:
+                raise ValueError("A faster-laps gate needs a reference evaluation")
+            for key in (
+                "laps",
+                "sections",
+                "max_invalid_projections",
+                "min_faster_laps",
+            ):
+                if key in suite and (type(suite[key]) is not int or suite[key] < 0):
+                    raise ValueError(f"{key} must be a nonnegative integer")
+            read_toml(Path(suite["protocol"]))
+            if dry_run:
+                print(
+                    f"[{step['name']}/{suite['name']}] Gate on {suite['protocol']}"
+                    + (
+                        f", compare with {suite['reference']}"
+                        if "reference" in suite
+                        else ""
+                    )
+                )
+        names = [name.casefold() for name, _ in candidates]
+        if len(set(names)) != len(names):
+            raise ValueError("Screen checkpoints must have distinct directory names")
+        results = []
+        for name, checkpoint in candidates:
+            checkpoint_files(checkpoint)
+            entry = {
+                "name": name,
+                "checkpoint": str(checkpoint),
+                "suites": {},
+                "qualified": True,
+            }
+            results.append(entry)
+            for suite in suites:
+                path = inside(output, Path(name) / suite["name"])
+                options = {
+                    "checkpoint": str(checkpoint),
+                    "scenarios": suite["protocol"],
+                    "device": step.get("device", "cpu"),
+                }
+                self.invoke("evaluate", options, path, dry_run)
+                if dry_run:
+                    continue
+                evaluation = read_json(path / "evaluation.json")
+                result, issues = qualification(evaluation, suite)
+                if "reference" in suite:
+                    paired = comparison(read_json(Path(suite["reference"])), evaluation)
+                    result["comparison"] = paired
+                    delta = paired["paired_median_delta_s"]
+                    if {
+                        "max_paired_delta_s",
+                        "min_faster_laps",
+                    } & suite.keys() and paired[
+                        "reference_invalid_projections"
+                    ] > suite.get("max_invalid_projections", 0):
+                        issues.append(
+                            "Pace reference exceeded the invalid projection limit"
+                        )
+                    if "max_paired_delta_s" in suite and (
+                        delta is None or delta > suite["max_paired_delta_s"]
+                    ):
+                        issues.append(
+                            f"Pace gate requires paired median <= {suite['max_paired_delta_s']} s"
+                        )
+                    if "min_faster_laps" in suite and (
+                        delta is None
+                        or paired["faster_laps"] < suite["min_faster_laps"]
+                    ):
+                        issues.append(
+                            f"Pace gate requires {suite['min_faster_laps']} faster laps"
+                        )
+                entry["suites"][suite["name"]] = {**result, "gate_issues": issues}
+                print(
+                    f"  {result['laps']['completed']}/{result['laps']['total']} laps, "
+                    f"{result['sections']['completed']}/{result['sections']['total']} sections, "
+                    f"{result['invalid_projections']} invalid projections"
+                    + (
+                        f", paired median {delta:+.6f} s"
+                        if "reference" in suite and delta is not None
+                        else ""
+                    ),
+                    flush=True,
+                )
+                if issues:
+                    entry["qualified"] = False
+                    print(f"  Gate failed: {', '.join(issues)}", flush=True)
+                    if step.get("stop_on_reject", True):
+                        break
+        comparisons = []
+        evaluated_suites = {entry["name"]: entry["suites"] for entry in results}
+        for pair in step.get("compare", []):
+            label = f"{pair['candidate']} vs {pair['reference']} on {pair['suite']}"
+            paths = [
+                inside(output, Path(safe_name(pair[key])) / safe_name(pair["suite"]))
+                / "evaluation.json"
+                for key in ("reference", "candidate")
+            ]
+            if dry_run:
+                print(f"[{step['name']}] Compare {label}")
+            elif all(
+                pair["suite"] in evaluated_suites.get(pair[key], {})
+                for key in ("reference", "candidate")
+            ):
+                paired = comparison(*(read_json(path) for path in paths))
+                comparisons.append({**pair, **paired})
+                delta = paired["paired_median_delta_s"]
+                pace = f"{delta:+.6f} s" if delta is not None else "unavailable"
+                print(f"  {label}: paired median {pace}", flush=True)
+            else:
+                comparisons.append({**pair, "reason": "A suite was not reached"})
+        if dry_run:
+            return {}
+        qualified = [entry for entry in results if entry["qualified"]]
+
+        def score(entry):
+            return next(
+                (
+                    item["comparison"]["paired_median_delta_s"]
+                    for item in reversed(list(entry["suites"].values()))
+                    if item.get("comparison", {}).get("paired_median_delta_s")
+                    is not None
+                ),
+                float("inf"),
+            )
+
+        selected = min(qualified, key=score)["checkpoint"] if qualified else None
+        print(
+            f"[{step['name']}] {len(qualified)}/{len(results)} qualified"
+            + (f", selected {Path(selected).name}" if selected else ""),
+            flush=True,
+        )
+        return {
+            "candidates": results,
+            "selected_checkpoint": selected,
+            "comparisons": comparisons,
+        }
+
+    def run_steps(self, dry_run):
+        self.check_pins()
+        if dry_run and self.consumed:
+            print(f"Archived plan for consumed protocol: {self.recipe_path.name}")
+        for raw_step in self.steps:
+            step = self.expand(raw_step)
+            name, kind = step["name"], step["kind"]
+            output = inside(self.output, name)
+            if kind == "screen":
+                result = self.screen(step, dry_run)
+                if not dry_run:
+                    self.results[name] = result
+                    if result["selected_checkpoint"] is None:
+                        return "rejected"
+            else:
+                if kind not in MODULES:
+                    raise ValueError(f"Unknown step kind {kind!r} in {name}")
+                self.invoke(kind, step.get("options", {}), output, dry_run)
+                if not dry_run:
+                    self.results[name] = {"output": str(output), "status": "complete"}
+                    if kind == "collect" and step.get("require_complete", False):
+                        episodes = read_json(output / "manifest.json")["episodes"]
+                        failures = [
+                            row["name"]
+                            for row in episodes
+                            if row["outcome"]
+                            not in ("lap_complete", "section_complete")
+                        ]
+                        if failures:
+                            self.results[name]["rejected_episodes"] = failures
+                            return "rejected"
+        return "complete"
+
+    def run(self):
+        if self.consumed:
+            raise ValueError(
+                "This qualification recipe has been consumed. Use --dry-run to inspect the archived plan."
+            )
+        self.check_pins()
+        marker = self.output / ".experiment.json"
+        if self.output.exists() and not marker.exists() and any(self.output.iterdir()):
+            raise ValueError(
+                f"Existing output root is not owned by an experiment: {self.output}"
+            )
+        self.output.mkdir(parents=True, exist_ok=True)
+        lock = self.output / ".experiment.lock"
+        with lock.open("x", encoding="utf-8") as stream:
+            stream.write(str(self.recipe_path) + "\n")
+        report = self.output / "experiment-report.json"
+        try:
+            if marker.exists():
+                if read_json(marker)["recipe"] != str(self.recipe_path):
+                    raise ValueError(
+                        f"Output root is owned by a different recipe: {self.output}"
+                    )
+            else:
+                write_json(marker, {"recipe": str(self.recipe_path)})
+            self.source = {
+                path.relative_to(ROOT).as_posix(): digest(path)
+                for path in [
+                    *sorted((ROOT / "formularl").glob("*.py")),
+                    *(
+                        ROOT / "scripts" / f"{module}.py"
+                        for module in (*MODULES.values(), "run_experiment")
+                    ),
+                ]
+            }
+            for package in (
+                "gymnasium",
+                "numpy",
+                "scipy",
+                "stable-baselines3",
+                "torch",
+                "tensorboard",
+            ):
+                try:
+                    self.packages[package] = version(package)
+                except PackageNotFoundError:
+                    self.packages[package] = None
+            record = {
+                "recipe": str(self.recipe_path),
+                "pins": self.pins,
+                "steps": self.results,
+            }
+            try:
+                status = self.run_steps(dry_run=False)
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                subprocess.CalledProcessError,
+                KeyboardInterrupt,
+            ) as error:
+                failure_report = (
+                    self.output / "experiment-last-error.json"
+                    if report.exists()
+                    else report
+                )
+                write_json(
+                    failure_report, {**record, "status": "failed", "error": str(error)}
+                )
+                raise
+            write_json(report, {**record, "status": status})
+            print(f"Experiment {status}. Report at {report}")
+            return 0 if status == "complete" else 2
+        finally:
+            lock.unlink()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("recipe", type=Path)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the execution plan without writing outputs",
+    )
+    parser.add_argument(
+        "--output-dir", type=Path, help="Override the recipe's output root"
+    )
+    args = parser.parse_args()
+    try:
+        if Path.cwd().resolve() != ROOT:
+            raise ValueError(f"Run from the repository root {ROOT}")
+        experiment = Experiment(args.recipe, args.output_dir)
+        if args.dry_run:
+            experiment.run_steps(dry_run=True)
+            return 0
+        return experiment.run()
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        subprocess.CalledProcessError,
+    ) as error:
+        print(f"Experiment failed: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

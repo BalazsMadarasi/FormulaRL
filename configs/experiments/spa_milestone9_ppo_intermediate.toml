@@ -1,0 +1,26 @@
+version = 1
+output_dir = "outputs/training/experiments/m9-ppo-intermediate"
+
+[pins]
+"outputs/training/milestone8/evaluation/bc-dagger-pace-220-development/evaluation.json" = "87a43011e603529c99a024176fd129352064153c39ff60d02d4b4b237dfeac9d"
+
+[[step]]
+name = "screen"
+kind = "screen"
+[step.candidates]
+fresh-131072 = "outputs/training/milestone9/ppo-critic-fresh-long/checkpoints/periodic-000000131072"
+fitted-131072 = "outputs/training/milestone9/ppo-critic-fitted-long/checkpoints/periodic-000000131072"
+
+[[step.suite]]
+name = "development"
+protocol = "configs/training/spa_milestone7_development.toml"
+reference = "outputs/training/milestone8/evaluation/bc-dagger-pace-220-development/evaluation.json"
+laps = 10
+sections = 4
+max_paired_delta_s = -0.20
+min_faster_laps = 6
+
+[[step.compare]]
+reference = "fresh-131072"
+candidate = "fitted-131072"
+suite = "development"

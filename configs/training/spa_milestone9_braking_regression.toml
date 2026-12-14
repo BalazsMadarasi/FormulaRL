@@ -1,0 +1,8 @@
+# Development regression diagnostic for seed 3102.
+protocol = "spa-milestone9-braking-regression-v1"
+time_limit_s = 60.0
+
+[[scenario]]
+name = "braking-regression-3102"
+seed = 3102
+options = { start_station_m = 5719.463835555992, speed_mps = 14.186843487529, lateral_offset_m = 0.3939414766237126, heading_error_rad = 0.001867930040431516, section_length_m = 1300.0 }

@@ -1,5 +1,6 @@
 import csv
 import json
+from hashlib import sha256
 
 import numpy as np
 import pytest
@@ -14,6 +15,13 @@ from formularl.training_eval import (
     checkpoint_score,
     evaluate_policy,
     load_evaluation_protocol,
+)
+from scripts.run_experiment import (
+    Experiment,
+    command,
+    comparison,
+    input_files,
+    qualification,
 )
 
 
@@ -94,7 +102,12 @@ def test_protocol_preserves_reset_options_and_separates_section_completions(tmp_
     assert name == "test-v1"
     assert scenarios[0] == EvaluationScenario("lap", 32)
     result = evaluate_policy(
-        TrainingConfig(time_limit_s=horizon), baseline="controller", scenarios=scenarios
+        TrainingConfig(time_limit_s=horizon),
+        baseline="controller",
+        scenarios=scenarios,
+        artifact_metadata={
+            "protocol_sha256": sha256(protocol.read_bytes()).hexdigest()
+        },
     )
     assert result["summary"]["episodes"] == 1
     assert result["summary"]["outcome_counts"] == {"time_limit": 1}
@@ -105,3 +118,56 @@ def test_protocol_preserves_reset_options_and_separates_section_completions(tmp_
     assert section["section_time_s"] > 0
     assert section["goal_progress_fraction"] == pytest.approx(1.0)
     assert section["lap_time_s"] is None
+    gate, issues = qualification(result, {"laps": 1, "sections": 1})
+    assert gate["sections"] == {"completed": 1, "total": 1}
+    assert issues == ["laps 0/1, expected 1/1"]
+    matched = comparison(result, result)
+    assert matched["paired_median_delta_s"] is None
+    assert matched["episodes"][1]["delta_s"] == 0.0
+
+
+def test_experiment_input_provenance_requires_full_option_names(tmp_path):
+    with pytest.raises(ValueError, match="full recipe option name"):
+        command("evaluate", {"scen": "protocol.toml"}, tmp_path)
+    paths = input_files("imitation", {"data": str(tmp_path)})
+    assert tmp_path / "manifest.json" in paths
+    assert tmp_path / "decisions.npz" in paths
+
+
+def test_consumed_qualification_refuses_to_launch(tmp_path):
+    recipe = tmp_path / "recipe.toml"
+    recipe.write_text(
+        'version = 1\nconsumed = true\n[[step]]\nname = "reserved"\nkind = "evaluate"\n',
+        encoding="utf-8",
+    )
+    output = tmp_path / "fresh"
+    with pytest.raises(ValueError, match="consumed"):
+        Experiment(recipe, output).run()
+    assert not output.exists()
+
+
+def test_experiment_retry_preserves_previous_report(tmp_path, monkeypatch):
+    recipe = tmp_path / "recipe.toml"
+    recipe.write_text(
+        'version = 1\n[[step]]\nname = "reference"\nkind = "evaluate"\n',
+        encoding="utf-8",
+    )
+    experiment = Experiment(recipe, tmp_path)
+    (tmp_path / ".experiment.json").write_text(
+        json.dumps({"recipe": str(recipe.resolve())}), encoding="utf-8"
+    )
+    report = tmp_path / "experiment-report.json"
+    report.write_text('{"status":"rejected"}', encoding="utf-8")
+
+    def fail(*, dry_run):
+        raise ValueError("stale artifact")
+
+    monkeypatch.setattr(experiment, "run_steps", fail)
+    with pytest.raises(ValueError, match="stale artifact"):
+        experiment.run()
+    assert report.read_text(encoding="utf-8") == '{"status":"rejected"}'
+    failure = json.loads(
+        (tmp_path / "experiment-last-error.json").read_text(encoding="utf-8")
+    )
+    assert failure["status"] == "failed"
+    assert not (tmp_path / ".experiment.lock").exists()

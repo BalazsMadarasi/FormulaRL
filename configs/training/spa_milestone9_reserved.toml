@@ -1,0 +1,83 @@
+# Frozen before driving any of these scenarios. Sampling is documented in docs/milestone9_progress.md.
+protocol = "spa-milestone9-reserved-v1"
+time_limit_s = 300.0
+
+[[scenario]]
+name = "arc-octile-1"
+seed = 914140001
+options = { start_station_m = 865.411081, speed_mps = 19.292857, lateral_offset_m = 0.162223, heading_error_rad = 0.003681 }
+
+[[scenario]]
+name = "arc-octile-2"
+seed = 914140002
+options = { start_station_m = 1480.380462, speed_mps = 12.469627, lateral_offset_m = -0.298958, heading_error_rad = 0.004353 }
+
+[[scenario]]
+name = "arc-octile-3"
+seed = 914140003
+options = { start_station_m = 2163.654227, speed_mps = 17.893411, lateral_offset_m = 0.168144, heading_error_rad = 0.000476 }
+
+[[scenario]]
+name = "arc-octile-4"
+seed = 914140004
+options = { start_station_m = 3228.321121, speed_mps = 19.048769, lateral_offset_m = -0.483078, heading_error_rad = -0.033368 }
+
+[[scenario]]
+name = "arc-octile-5"
+seed = 914140005
+options = { start_station_m = 3799.579618, speed_mps = 18.431497, lateral_offset_m = 0.445135, heading_error_rad = 0.033083 }
+
+[[scenario]]
+name = "arc-octile-6"
+seed = 914140006
+options = { start_station_m = 4424.121358, speed_mps = 17.315831, lateral_offset_m = -0.075863, heading_error_rad = -0.001381 }
+
+[[scenario]]
+name = "arc-octile-7"
+seed = 914140007
+options = { start_station_m = 5615.322179, speed_mps = 14.278104, lateral_offset_m = 0.384900, heading_error_rad = 0.007846 }
+
+[[scenario]]
+name = "arc-octile-8"
+seed = 914140008
+options = { start_station_m = 6526.188905, speed_mps = 17.810681, lateral_offset_m = -0.020671, heading_error_rad = 0.008481 }
+
+[[scenario]]
+name = "seam-before"
+seed = 914140009
+options = { start_station_m = 6917.114148, speed_mps = 17.648299, lateral_offset_m = -0.604893, heading_error_rad = 0.021088 }
+
+[[scenario]]
+name = "seam-after"
+seed = 914140010
+options = { start_station_m = 43.482650, speed_mps = 18.576775, lateral_offset_m = 0.286172, heading_error_rad = -0.018037 }
+
+[[scenario]]
+name = "eau-rouge-approach"
+seed = 914140011
+options = { start_station_m = 851.295681, speed_mps = 48.782949, lateral_offset_m = 0.007622, heading_error_rad = 0.012083, section_length_m = 620.0 }
+
+[[scenario]]
+name = "kemmel-acceleration"
+seed = 914140012
+options = { start_station_m = 1466.751685, speed_mps = 42.179423, lateral_offset_m = 0.279884, heading_error_rad = 0.002205, section_length_m = 600.0 }
+
+[[scenario]]
+name = "les-combes-approach"
+seed = 914140013
+options = { start_station_m = 1935.939237, speed_mps = 57.035041, lateral_offset_m = -0.122987, heading_error_rad = -0.001229, section_length_m = 725.0 }
+
+[[scenario]]
+name = "mid-lap-cornering"
+seed = 914140014
+options = { start_station_m = 3643.570400, speed_mps = 26.395954, lateral_offset_m = -0.128264, heading_error_rad = 0.005037, section_length_m = 680.0 }
+
+[[scenario]]
+name = "fast-sweep"
+seed = 914140015
+options = { start_station_m = 5838.002352, speed_mps = 53.286095, lateral_offset_m = -0.329198, heading_error_rad = -0.018247, section_length_m = 710.0 }
+
+[[scenario]]
+name = "chicane-approach-through-seam"
+seed = 914140016
+options = { start_station_m = 6307.406390, speed_mps = 59.548897, lateral_offset_m = 0.239065, heading_error_rad = 0.014707, section_length_m = 850.0 }
