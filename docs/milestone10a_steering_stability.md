@@ -59,7 +59,7 @@ The three replays use the same physical reset, vehicle, track, section distance 
 
 Relative to the frozen baseline, the regularized actor reduced windowed high-pass steering by 11.1% and reached rear saturation 0.25 s later. The matched control reduced high-pass steering by 13.5% and reached rear saturation 0.70 s later. The regularized actor's second-difference RMS was 3.4% lower than the control's, its high-pass RMS was 2.8% higher, and it saturated the rear 0.45 s earlier. Both reached 0.1 rad absolute heading error at 3.00 s and first saturated the rear under throttle. The original baseline first saturated the rear under braking. It reached the boundary in a more developed spin with 22.21 m/s body-forward speed and −47.37 m/s lateral speed. The finalists still had about 52 m/s body-forward speed at their boundary crossings. These differences support a milder terminal rotation for both fits, with altered pedal and yaw trajectories after the common instability onset. The matched fit produced the lower high-pass steering RMS, and both outcomes were off track. [Baseline replay](../outputs/training/milestone9/independent-qualification-v1/corrected-280/bc-periodic-epoch-005/reserved/seed_914140016.csv) · [Control replay](../outputs/training/experiments/m10a-steering-stability/screen/matched-control/chicane/seed_914140016.csv) · [Treatment replay](../outputs/training/experiments/m10a-steering-stability/screen/steering-regularized/chicane/seed_914140016.csv)
 
-The station comparison is one development failure under one reset, with steering, pedal and path jointly varying. Centered high-pass estimates can include neighboring braking transitions. Additional differences in terminal behavior do not isolate their cause. The aggregate 30% straight-driving target, overall pace, recovery and braking performance of these two finalists remain unmeasured by the qualification run. Epoch 004's lower pointwise validation loss provides no closed-loop qualification evidence.
+The station comparison is one development failure under one reset, with steering, pedal and path jointly varying. Centered high-pass estimates can include neighboring braking transitions. Additional differences in terminal behavior do not isolate their cause. The later development diagnostic measured pace and aggregate steering, while the dedicated recovery and braking suites stayed unreached. Epoch 004's lower pointwise validation loss provides no closed-loop qualification evidence.
 
 ## PPO reward decision
 
@@ -88,9 +88,41 @@ From the nested checkout run the pinned epoch 005 finalists on the common develo
 .\.venv\Scripts\python.exe -m scripts.run_experiment configs/experiments/spa_milestone10a_steering_diagnostic.toml
 ```
 
-The recipe evaluates both finalists over the existing ten full laps and four sections regardless of the chicane rejection. It reuses the corrected 280's archived development traces. The report gives three paired pace comparisons, each finalist against the baseline and the finalists against each other. Paired per-episode outcomes remain visible if laps fail, and the aggregate paired median requires all full-lap pairs. Quality uses common seed, station and speed cells and includes overlap to expose partial coverage. Failed laps can contribute earlier segments, so interpret their quality metrics with the completion and overlap records. The run is labeled diagnostic, has no selection stage and cannot change the prior rejection. The recipe and archive inputs were verified in a dry-run. The full diagnostic evaluation is a manual follow-up. [Diagnostic recipe](../configs/experiments/spa_milestone10a_steering_diagnostic.toml)
+The completed manual diagnostic evaluated both epoch 005 finalists on the common development protocol and reused the corrected 280's archived development traces. Both finalists completed 10/10 laps and 4/4 sections, with zero invalid projections. The original qualification report remains rejected after both finalists went off track on the chicane regression. [Diagnostic recipe](../configs/experiments/spa_milestone10a_steering_diagnostic.toml) · [Diagnostic report](../outputs/training/experiments/m10a-steering-diagnostic/experiment-report.json) · [Qualification report](../outputs/training/experiments/m10a-steering-stability/experiment-report.json)
 
 Outputs are under `outputs/training/experiments/m10a-steering-diagnostic/`. The two named arm folders contain `evaluation.json` and replay CSVs. `quality/driving-quality.json` gives the steering comparison, and `experiment-report.json` gives matched-seed pace and outcomes.
+
+### Final development results
+
+| Actor | Median lap (s) | Paired median vs corrected 280 (s) | Faster laps vs corrected 280 |
+| --- | ---: | ---: | ---: |
+| Frozen Milestone 9 corrected 280 | 154.319116 | — | — |
+| Matched control 005 | 154.250921 | −0.064436 | 9/10 |
+| Steering-regularized 005 | 154.276502 | −0.057005 | 9/10 |
+
+Paired deltas are candidate minus reference on the same lap seeds. The regularized actor was **+0.010771 s** slower at the paired median versus the control, with ten differences from +0.000896 to +0.039775 s. The separate actor medians and the median of paired differences answer different questions. [Paired pace and outcomes](../outputs/training/experiments/m10a-steering-diagnostic/experiment-report.json)
+
+The table gives the percentage reduction in 2 Hz high-pass applied-steering RMS on matched straights. Negative values indicate increased steering motion. All comparisons use ten matched full-lap seeds and time-weighted common 100 m station, road and speed cells.
+
+| Speed band (m/s) | Control vs corrected 280 | Regularized vs corrected 280 | Regularized vs control |
+| --- | ---: | ---: | ---: |
+| <40 | 35.78% | 41.25% | 8.79% |
+| 40–55 | 8.81% | 0.34% | −9.61% |
+| 55–65 | 14.96% | **41.74%** | **31.39%** |
+| 65+ | 6.78% | 6.93% | 0.45% |
+
+In the primary 55–65 m/s band, the matched corrected-to-control RMS was 2.795 to 2.377 mrad, the corrected-to-regularized RMS was 2.792 to 1.627 mrad, and the direct control-to-regularized RMS was 2.375 to 1.629 mrad. The reference RMS varies slightly with each pair's shared-time weights. [Matched driving quality](../outputs/training/experiments/m10a-steering-diagnostic/quality/driving-quality.json)
+
+| Matched straight coverage, shared/reference seconds | Control vs corrected 280 | Regularized vs corrected 280 | Regularized vs control |
+| --- | ---: | ---: | ---: |
+| 55–65 m/s, 128 matched cells each | 85.55/86.50 (98.9%) | 85.65/86.50 (99.0%) | 86.20/87.15 (98.9%) |
+| 65+ m/s, 127 matched cells each | 99.20/100.60 (98.6%) | 99.40/100.60 (98.8%) | 99.70/100.50 (99.2%) |
+| 700–800 m at 55–65 m/s | 10.00/10.00 (100.0%) | 9.95/10.00 (99.5%) | 10.05/10.15 (99.0%) |
+| 6,500–6,600 m at 65+ m/s | 1.05/1.10 (95.5%) | 1.00/1.10 (90.9%) | 1.00/1.10 (90.9%) |
+
+Both finalists exceeded the planned 90% speed-band and 80% hotspot coverage thresholds versus the baseline. The primary-band reduction persisted on almost the same speed and station exposure. In the 700–800 m hotspot, pooled per-actor steering RMS moved from 6.63 mrad on the baseline to 5.36 on the control and 2.18 on the regularized actor. At 6,500–6,600 m above 65 m/s it moved from 7.89 to 6.93 and 6.89 mrad. These hotspot RMS values are pooled within each actor. The latter hotspot has only about one second of shared exposure, so the diagnostic offers limited evidence about smoothing there. [Hotspot and coverage report](../outputs/training/experiments/m10a-steering-diagnostic/quality/driving-quality.json)
+
+**Closeout decision.** The added steering objective provided a meaningful advantage over ordinary supervised fine-tuning on the targeted 55–65 m/s straights. It exceeded the 30% development target against the frozen baseline, with the largest visible improvement near 700–800 m. Its benefit was speed-specific. The control was slightly faster on every matched lap, the extra smoothing above 65 m/s was negligible, and both finalists failed the chicane regression. Keep the frozen Milestone 9 corrected 280 as the experimental comparison baseline and the corrected 220 as the reliability-backed fallback. Carry the diagnostic result into Milestone 10B racing-line optimization.
 
 Final repository checks passed all 136 tests, Ruff lint and formatting for 157 Python files, the installed dependency check and Git whitespace checks. The diagnostic reporting path reproduced the archived original-versus-corrected 280 paired result on ten laps and reused its verified artifacts on rerun.
 
