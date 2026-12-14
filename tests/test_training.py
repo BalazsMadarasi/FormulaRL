@@ -91,6 +91,16 @@ def test_fresh_ppo_actor_initialization_keeps_observation_transform(tmp_path):
         assert result["timesteps_this_invocation"] == 8
         assert result["optimization_updates_this_invocation"] == 1
         assert initialization["deterministic_action_max_error"] <= 1e-6
+        assert initialization["initial_policy_std_by_action"] == pytest.approx(
+            [branch.ppo.policy_std, branch.ppo.policy_std]
+        )
+        assert initialization["source_policy_std_by_action"] != pytest.approx(
+            initialization["initial_policy_std_by_action"]
+        )
+        assert initialization["initial_optimizer_learning_rates"] == [
+            branch.learning_rate
+        ]
+        assert initialization["initial_learning_rate_schedule"] == branch.learning_rate
         assert normalization.training is False
         assert normalization.obs_rms.count == initialization["observation_count"]
         assert model.policy.optimizer.state

@@ -1,0 +1,42 @@
+protocol = "spa-milestone8-fallback-reserved-v1"
+time_limit_s = 300.0
+
+[[scenario]]
+name = "seam-heading-left"
+seed = 839301
+options = { start_station_m = 0.0, lateral_offset_m = -0.46, heading_error_rad = 0.034, speed_mps = 15.5 }
+
+[[scenario]]
+name = "seam-heading-right"
+seed = 839302
+options = { start_station_m = 0.0, lateral_offset_m = 0.51, heading_error_rad = -0.035, speed_mps = 18.5 }
+
+[[scenario]]
+name = "random-station-1"
+seed = 839303
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "random-station-2"
+seed = 839304
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "random-station-3"
+seed = 839305
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "random-station-4"
+seed = 839306
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "rolling-kemmel"
+seed = 839307
+options = { start_station_m = 1380.0, speed_mps = 27.0, section_length_m = 1050.0, lateral_offset_m = -0.42 }
+
+[[scenario]]
+name = "rolling-chicane-seam"
+seed = 839308
+options = { start_station_m = 6390.0, speed_mps = 24.0, section_length_m = 770.0, heading_error_rad = -0.025 }

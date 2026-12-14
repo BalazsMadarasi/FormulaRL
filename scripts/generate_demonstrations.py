@@ -6,7 +6,7 @@ import os
 import platform
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import file_digest
 from multiprocessing import get_context
 from pathlib import Path
@@ -29,14 +29,9 @@ from formularl.spa_controller import (
     MIN_PLAN_SPEED_MPS,
     PROFILE_SPACING_M,
     SpaController,
+    SpaPlanLimits,
 )
 from formularl.spa_track import SpaTrack
-from formularl.track_controller import (
-    ACCEL_LIMIT_MPS2,
-    BRAKING_LIMIT_MPS2,
-    LATERAL_ACCEL_LIMIT_MPS2,
-    LATERAL_CAPACITY_FRACTION,
-)
 from formularl.training_config import (
     ROOT,
     load_config,
@@ -55,7 +50,10 @@ Collection = tuple[dict[str, Any], dict[str, np.ndarray]]
 def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
     seed = args.seed
     rng = np.random.default_rng(seed)
-    cases = [DemonstrationCase("default", seed, "train", {})] if args.laps else []
+    ceiling = args.expert_settings.get("speed_ceiling_mps", 50.0)
+    cases = (
+        [DemonstrationCase("default", seed, "train", {}, ceiling)] if args.laps else []
+    )
     holdout = args.learner is None and not args.train_only
     for i in range(1, args.laps):
         split = "validation" if holdout and i % 4 == 3 else "train"
@@ -64,7 +62,9 @@ def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
             "randomize": True,
             "speed_mps": float(rng.uniform(12.0, 24.0)),
         }
-        cases.append(DemonstrationCase(f"random-lap-{i:02}", seed + i, split, options))
+        cases.append(
+            DemonstrationCase(f"random-lap-{i:02}", seed + i, split, options, ceiling)
+        )
     for i, station in enumerate(args.focus_stations):
         for j in range(args.sections_per_station):
             case_seed = seed + 100 + i * args.sections_per_station + j
@@ -84,7 +84,9 @@ def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
                 ),
             }
             cases.append(
-                DemonstrationCase(f"section-{i:02}-{j:02}", case_seed, split, options)
+                DemonstrationCase(
+                    f"section-{i:02}-{j:02}", case_seed, split, options, ceiling
+                )
             )
     if args.compare_expert_ceiling:
         options = {
@@ -107,6 +109,8 @@ class RolloutWorker:
         if not isinstance(self.env.track, SpaTrack):
             raise TypeError("Expert demonstration collection requires Spa geometry.")
         self.controllers: dict[float, SpaController] = {}
+        self.limits = SpaPlanLimits(**args.expert_settings.get("limits", {}))
+        self.profile_section_starts = args.profile_section_starts
         self.expert_probability = args.expert_probability
         self.takeover_clearance_m = args.takeover_clearance_m
         self.takeover_speed_mps = args.takeover_speed_mps
@@ -145,10 +149,25 @@ class RolloutWorker:
                 self.env.parameters,
                 self.env.road,
                 speed_ceiling_mps=ceiling,
+                limits=self.limits,
+            )
+        expert = self.controllers[ceiling]
+        options = case.reset_options
+        if self.profile_section_starts and "section_length_m" in options:
+            limit = max(
+                MIN_DYNAMIC_SPEED_MPS,
+                0.9 * expert.target_speed(options["start_station_m"]),
+            )
+            case = replace(
+                case,
+                reset_options={
+                    **options,
+                    "speed_mps": min(options["speed_mps"], limit),
+                },
             )
         summary, rows = collect_episode(
             self.env,
-            self.controllers[ceiling],
+            expert,
             case,
             learner=self.learner,
             expert_probability=self.expert_probability,
@@ -233,6 +252,10 @@ def write_dataset(
                 str(args.ceiling_probe_start_m),
             )
         )
+    if args.expert_settings_file is not None:
+        argv.extend(("--expert-settings", str(args.expert_settings_file)))
+    if args.profile_section_starts:
+        argv.append("--profile-section-starts")
     if args.learner is not None:
         argv.extend(
             (
@@ -269,6 +292,7 @@ def write_dataset(
             *("'" + a.replace("'", "''") + "'" for a in argv),
         ]
     )
+    limits = SpaPlanLimits(**args.expert_settings.get("limits", {}))
     manifest = {
         "schema_version": 1,
         "observation_schema": config.observation_schema,
@@ -289,12 +313,18 @@ def write_dataset(
         "expert_settings": {
             "type": "formularl.spa_controller.SpaController",
             "speed_ceiling_mps_per_episode": True,
-            "acceleration_limit_mps2": ACCEL_LIMIT_MPS2,
-            "braking_limit_mps2": BRAKING_LIMIT_MPS2,
-            "lateral_acceleration_limit_mps2": LATERAL_ACCEL_LIMIT_MPS2,
-            "lateral_capacity_fraction": LATERAL_CAPACITY_FRACTION,
+            "acceleration_limit_mps2": limits.acceleration_mps2,
+            "braking_limit_mps2": limits.braking_mps2,
+            "lateral_acceleration_limit_mps2": limits.lateral_acceleration_mps2,
+            "lateral_capacity_fraction": limits.tyre_capacity_fraction,
             "plan_spacing_m": PROFILE_SPACING_M,
             "plan_minimum_speed_mps": MIN_PLAN_SPEED_MPS,
+            "section_start_speed_cap_fraction": 0.9
+            if args.profile_section_starts
+            else None,
+            "settings_file": None
+            if args.expert_settings_file is None
+            else _fingerprint(args.expert_settings_file),
         },
         "mixing": {
             "expert_execution_probability_per_step": 1.0
@@ -389,6 +419,12 @@ def main() -> None:
         "--focus-stations", type=float, nargs="+", default=DIFFICULT_STATIONS_M
     )
     parser.add_argument("--compare-expert-ceiling", action="store_true")
+    parser.add_argument("--expert-settings", dest="expert_settings_file", type=Path)
+    parser.add_argument(
+        "--profile-section-starts",
+        action="store_true",
+        help="Cap requested section spawn speeds at 90%% of the expert's planned speed.",
+    )
     parser.add_argument("--ceiling-probe-start-m", type=float, default=2450.0)
     parser.add_argument("--learner", type=Path)
     parser.add_argument(
@@ -409,6 +445,33 @@ def main() -> None:
         help="Return control to the learner after this many expert decisions.",
     )
     args = parser.parse_args()
+    args.expert_settings = {}
+    if args.expert_settings_file is not None:
+        try:
+            args.expert_settings = json.loads(
+                args.expert_settings_file.read_text(encoding="utf-8")
+            )
+            if not isinstance(args.expert_settings, dict) or set(
+                args.expert_settings
+            ) - {"speed_ceiling_mps", "limits"}:
+                raise ValueError(
+                    "Expected expert settings with speed_ceiling_mps and/or limits."
+                )
+            if (
+                not MIN_PLAN_SPEED_MPS
+                < args.expert_settings.get("speed_ceiling_mps", 50.0)
+                <= 100
+            ):
+                raise ValueError("Expert speed ceiling is outside the planning range.")
+            SpaPlanLimits(**args.expert_settings.get("limits", {}))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+    if args.compare_expert_ceiling and (
+        args.expert_settings_file or args.profile_section_starts
+    ):
+        parser.error(
+            "Use the original expert and start speeds for the legacy ceiling comparison."
+        )
     if (
         args.workers < 1
         or args.laps < 0

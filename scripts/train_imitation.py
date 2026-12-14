@@ -25,6 +25,15 @@ def main() -> None:
     parser.add_argument("--corrective-weight", type=float, default=1)
     parser.add_argument("--checkpoint-every", type=int, default=0)
     parser.add_argument(
+        "--retain-parent-fraction",
+        type=float,
+        default=0.0,
+        help=(
+            "Blend initialized actor actions into earlier training labels. "
+            "The final corrective dataset and validation labels keep their original targets."
+        ),
+    )
+    parser.add_argument(
         "--recovery-normalization",
         action="store_true",
         help="Fit statistics on all training sets with variance floors for recovery states.",
@@ -48,6 +57,7 @@ def main() -> None:
         corrective_weight=args.corrective_weight,
         recovery_normalization=args.recovery_normalization,
         checkpoint_every=args.checkpoint_every,
+        retain_parent_fraction=args.retain_parent_fraction,
     )
     print(
         f"Best validation actor {Path(config.output_dir) / result['best_checkpoint']}"

@@ -151,6 +151,7 @@ def fit_actor(
     corrective_weight: float = 1,
     recovery_normalization: bool = False,
     checkpoint_every: int = 0,
+    retain_parent_fraction: float = 0.0,
 ) -> dict:
     """Fit Gaussian means, retaining standard PPO prediction and bundle semantics."""
     if (
@@ -164,10 +165,14 @@ def fit_actor(
         or not 0 < corrective_weight <= 10
         or (initialize_actor is not None and recovery_normalization)
         or checkpoint_every < 0
+        or not 0 <= retain_parent_fraction <= 1
+        or (retain_parent_fraction and (initialize_actor is None or len(datasets) < 2))
     ):
         raise ValueError("Use normalized Spa PPO, data and valid supervised settings.")
     started = perf_counter()
     loaded = [_read_dataset(path, config) for path in datasets]
+    if retain_parent_fraction and loaded[-1][0].get("collection_mode") != "corrective":
+        raise ValueError("Parent retention requires a final corrective dataset.")
     train_obs = np.concatenate([data[0] for _, data in loaded])
     train_actions = np.concatenate([data[1] for _, data in loaded])
     val_obs, val_actions = loaded[0][1][2:]
@@ -211,6 +216,7 @@ def fit_actor(
         "patience": patience,
         "corrective_weight": corrective_weight,
         "checkpoint_every": checkpoint_every,
+        "retain_parent_fraction": retain_parent_fraction,
         "normalization_fit": "aggregate" if recovery_normalization else "expert",
         "normalization_std_floors": RECOVERY_STD_FLOORS
         if recovery_normalization
@@ -286,6 +292,18 @@ def fit_actor(
             torch.as_tensor(values, device=device)
             for values in (train_obs, train_actions, val_obs, val_actions)
         )
+        if retain_parent_fraction:
+            retained = len(train_x) - len(loaded[-1][1][0])
+            with torch.no_grad():
+                for observations, targets in zip(
+                    train_x[:retained].split(8192),
+                    train_y[:retained].split(8192),
+                    strict=True,
+                ):
+                    parent_actions = policy.get_distribution(observations).mode()
+                    targets.lerp_(parent_actions.clamp(-1, 1), retain_parent_fraction)
+            metadata["imitation"]["retained_parent_decisions"] = retained
+            _json_write(output / "metadata.json", metadata)
         writer = stack.enter_context(SummaryWriter(str(output / "tensorboard")))
         history = []
         best_loss = float("inf")

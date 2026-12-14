@@ -542,6 +542,10 @@ def _initialize_ppo_actor(model: PPO, config: TrainingConfig, checkpoint: Path) 
             raise RuntimeError(
                 "Actor initialization unexpectedly populated the optimizer."
             )
+        exploration_std = model.policy.log_std.detach().exp()
+        torch.testing.assert_close(
+            exploration_std, torch.full_like(exploration_std, config.ppo.policy_std)
+        )
         return {
             "checkpoint": str(checkpoint),
             "model_sha256": hashlib.sha256(
@@ -559,6 +563,15 @@ def _initialize_ppo_actor(model: PPO, config: TrainingConfig, checkpoint: Path) 
             "critic": "fresh SB3 value network and head",
             "optimizer": "fresh SB3 optimizer",
             "exploration_std": config.ppo.policy_std,
+            "initial_policy_std_by_action": exploration_std.cpu().tolist(),
+            "source_policy_std_by_action": source.policy.log_std.detach()
+            .exp()
+            .cpu()
+            .tolist(),
+            "initial_optimizer_learning_rates": [
+                group["lr"] for group in model.policy.optimizer.param_groups
+            ],
+            "initial_learning_rate_schedule": float(model.lr_schedule(1.0)),
         }
     finally:
         if source_norm is not None:

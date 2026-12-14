@@ -389,6 +389,7 @@ def evaluate_policy(
     model: BaseAlgorithm | None = None,
     normalization: VecNormalize | None = None,
     baseline: str | None = None,
+    controller_options: dict[str, Any] | None = None,
     seeds: Sequence[int] | None = None,
     randomize: bool | None = None,
     scenarios: Sequence[EvaluationScenario] | None = None,
@@ -400,6 +401,10 @@ def evaluate_policy(
         raise ValueError(f"Unknown evaluation baseline: {baseline!r}.")
     if (model is None) == (baseline is None):
         raise ValueError("Provide a trained model or exactly one baseline.")
+    if controller_options is not None and (
+        baseline != "controller" or config.circuit != "spa"
+    ):
+        raise ValueError("Controller options require the conventional Spa controller.")
     if scenarios is None:
         seeds = tuple(config.evaluation_seeds if seeds is None else seeds)
         randomize = config.evaluation_randomize if randomize is None else randomize
@@ -446,7 +451,9 @@ def evaluate_policy(
             if config.circuit == "spa":
                 from formularl.spa_controller import SpaController
 
-                controller = SpaController(base.track, base.parameters, base.road)
+                controller = SpaController(
+                    base.track, base.parameters, base.road, **(controller_options or {})
+                )
             else:
                 controller = TrackController(base.track, base.parameters, base.road)
         if baseline == "untrained":
