@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 from scipy.interpolate import CubicSpline
 
+from formularl.spa_controller import SpaController, SpaPlanLimits
 from formularl.spa_track import DEFAULT_SPA_GEOMETRY, SpaTrack
+from formularl.vehicle_forces import RoadPlane, VehicleParameters
 
 
 def _fixture(*, crossing=False):
@@ -47,6 +49,27 @@ def _fixture(*, crossing=False):
         },
         historical_bank=True,
     )
+
+
+def test_spa_controller_pace_limits_change_periodic_plan():
+    track = _fixture()
+    parameters, road = VehicleParameters(), RoadPlane()
+    baseline = SpaController(track, parameters, road)
+    pace = SpaController(
+        track,
+        parameters,
+        road,
+        speed_ceiling_mps=70,
+        limits=SpaPlanLimits(7.5, 10.0, 15.0, 0.75),
+    )
+    assert pace.target_speed(0) > baseline.target_speed(0)
+    assert pace.target_speed(0) == pace.target_speed(track.length_m)
+    assert pace.target_speeds_mps[-1] == pace.target_speeds_mps[0]
+    assert max(pace.target_speeds_mps) <= pace.speed_ceiling_mps
+    with pytest.raises(ValueError, match="positive"):
+        SpaPlanLimits(braking_mps2=0)
+    with pytest.raises(ValueError, match="capacity fraction"):
+        SpaPlanLimits(tyre_capacity_fraction=1.1)
 
 
 def test_surface_derivatives_and_seam():

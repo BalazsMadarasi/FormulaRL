@@ -1,0 +1,9 @@
+{
+  "speed_ceiling_mps": 77.77777777777777,
+  "limits": {
+    "acceleration_mps2": 9.0,
+    "braking_mps2": 12.0,
+    "lateral_acceleration_mps2": 18.0,
+    "tyre_capacity_fraction": 0.82
+  }
+}

@@ -1,6 +1,7 @@
-"""Conservative surface-aware speed planning and tracking through Gymnasium actions."""
+"""Surface-aware speed planning and tracking through Gymnasium actions."""
 
-from math import atan, atan2, cos, hypot, sin
+from dataclasses import dataclass
+from math import atan, atan2, cos, hypot, isfinite, sin
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,29 @@ MIN_AXLE_LOAD_N = 250.0
 PROFILE_SPACING_M = 2.0
 
 
+@dataclass(frozen=True)
+class SpaPlanLimits:
+    """Controller margins within the calibrated vehicle's force envelope."""
+
+    acceleration_mps2: float = ACCEL_LIMIT_MPS2
+    braking_mps2: float = BRAKING_LIMIT_MPS2
+    lateral_acceleration_mps2: float = LATERAL_ACCEL_LIMIT_MPS2
+    tyre_capacity_fraction: float = LATERAL_CAPACITY_FRACTION
+
+    def __post_init__(self) -> None:
+        accelerations = (
+            self.acceleration_mps2,
+            self.braking_mps2,
+            self.lateral_acceleration_mps2,
+        )
+        if any(not isfinite(value) or value <= 0 for value in accelerations):
+            raise ValueError(
+                "Spa plan acceleration limits must be finite and positive."
+            )
+        if not 0 < self.tyre_capacity_fraction <= 1:
+            raise ValueError("Spa plan tyre capacity fraction must be in (0, 1].")
+
+
 class SpaController:
     """Track a periodic geometry-based plan using only public transition state."""
 
@@ -39,6 +63,7 @@ class SpaController:
         road: RoadPlane,
         *,
         speed_ceiling_mps: float = MAX_PROFILE_SPEED_MPS,
+        limits: SpaPlanLimits = SpaPlanLimits(),
     ) -> None:
         if not MIN_PLAN_SPEED_MPS < speed_ceiling_mps <= 100:
             raise ValueError(
@@ -50,6 +75,7 @@ class SpaController:
         self.parameters = parameters
         self.road = road
         self.speed_ceiling_mps = speed_ceiling_mps
+        self.limits = limits
         count = int(np.ceil(track.length_m / PROFILE_SPACING_M))
         station = np.linspace(0.0, track.length_m, count + 1)
         samples = [track.surface(float(s)) for s in station[:-1]]
@@ -111,7 +137,7 @@ class SpaController:
                 requested_x / tyre.longitudinal_grip_ratio, requested_y
             )
             return (load >= MIN_AXLE_LOAD_N) & (
-                equivalent <= LATERAL_CAPACITY_FRACTION * peak_y
+                equivalent <= limits.tyre_capacity_fraction * peak_y
             )
 
         def feasible(acceleration: float | NDArray) -> NDArray[np.bool_]:
@@ -142,7 +168,9 @@ class SpaController:
                 )
             )
 
-        valid_speed = feasible(0) & (abs(lateral_accel) <= LATERAL_ACCEL_LIMIT_MPS2)
+        valid_speed = feasible(0) & (
+            abs(lateral_accel) <= limits.lateral_acceleration_mps2
+        )
         # Restrict caps to the admissible band connected to the plan's floor.
         allowed = np.logical_and.accumulate(valid_speed, axis=0).sum(axis=0)
         if (allowed == 0).any():
@@ -159,8 +187,8 @@ class SpaController:
                 upper = np.where(good, upper, middle)
             return lower
 
-        acceleration = feasible_limit(ACCEL_LIMIT_MPS2)
-        braking = feasible_limit(-BRAKING_LIMIT_MPS2)
+        acceleration = feasible_limit(limits.acceleration_mps2)
+        braking = feasible_limit(-limits.braking_mps2)
         cap_squared = speeds[allowed - 1] ** 2
         # Use the caps at both interval endpoints to limit acceleration/deceleration.
         # Reductions are monotone and wrap through the seam.
@@ -168,7 +196,7 @@ class SpaController:
         speed_grid_step = speeds[1] - speeds[0]
         for _ in range(count):
             largest_reduction = 0.0
-            for indices, limits, direction in (
+            for indices, acceleration_grid, direction in (
                 (range(count - 1, -1, -1), braking, -1),
                 (range(count), acceleration, 1),
             ):
@@ -180,8 +208,8 @@ class SpaController:
                         len(speeds) - 1, int((speed - speeds[0]) / speed_grid_step)
                     )
                     available = min(
-                        limits[min(index, allowed[i] - 1), i],
-                        limits[min(index, allowed[j] - 1), j],
+                        acceleration_grid[min(index, allowed[i] - 1), i],
+                        acceleration_grid[min(index, allowed[j] - 1), j],
                     )
                     candidate = (
                         cap_squared[i] + 2 * available * spacing_surface[segment]
@@ -237,8 +265,8 @@ class SpaController:
         next_target = self.target_speed(station + 2.0)
         acceleration_ff = (next_target - target) * station_rate / 2.0
         acceleration = min(
-            ACCEL_LIMIT_MPS2,
-            max(-BRAKING_LIMIT_MPS2, acceleration_ff + 1.6 * (target - velocity)),
+            self.limits.acceleration_mps2,
+            max(-self.limits.braking_mps2, acceleration_ff + 1.6 * (target - velocity)),
         )
         aero = aerodynamics(p, self.road, velocity)
         normal = (
