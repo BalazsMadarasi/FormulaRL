@@ -306,11 +306,22 @@ def matched(a, b):
         level=["road", "speed_band"], observed=True
     ):
         weights = group[["dt_a", "dt_b"]].min(axis=1)
+        reference_time = cells[0].xs((road, band), level=("road", "speed_band")).dt
+        reference_by_station = reference_time.groupby(level="station_bin_m").sum()
+        shared_by_station = weights.groupby(level="station_bin_m").sum()
         entry = {
             "road": road,
             "speed_mps": band,
             "cells": len(group),
             "shared_seconds": float(weights.sum()),
+            "reference_seconds": float(reference_time.sum()),
+            "station_coverage": {
+                int(station): {
+                    "reference_seconds": float(seconds),
+                    "shared_seconds": float(shared_by_station.get(station, 0)),
+                }
+                for station, seconds in reference_by_station.items()
+            },
         }
         for suffix, side in (("a", "reference"), ("b", "candidate")):
             averages = np.average(
@@ -341,6 +352,9 @@ def main():
     )
     parser.add_argument("--kind", choices=("full_lap", "section"), default="full_lap")
     parser.add_argument(
+        "--diagnostic-only", action="store_true", help="Label results as diagnostic."
+    )
+    parser.add_argument(
         "--vehicle-config", type=Path, help="Archived vehicle TOML for slip estimates"
     )
     parser.add_argument(
@@ -369,6 +383,8 @@ def main():
         "runs": [run[0] for run in runs],
         "matched": [matched(a, b) for a, b in combinations(runs, 2)],
     }
+    if args.diagnostic_only:
+        report["purpose"] = "diagnostic"
     contents = json.dumps(report, indent=2, allow_nan=False)
     if args.output:
         with args.output.open("x", encoding="utf-8") as stream:

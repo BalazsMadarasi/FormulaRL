@@ -9,6 +9,7 @@ import sys
 import tomllib
 from hashlib import file_digest
 from importlib.metadata import PackageNotFoundError, version
+from itertools import combinations
 from math import isclose, isfinite
 from pathlib import Path
 from statistics import median
@@ -19,6 +20,7 @@ MODULES = {
     "imitation": "train_imitation",
     "train": "train_agent",
     "evaluate": "evaluate_agent",
+    "driving_quality": "analyze_driving_quality",
 }
 CHECKPOINT_OPTIONS = {
     "resume",
@@ -85,6 +87,17 @@ def checkpoint_files(path):
 
 
 def input_files(kind, options):
+    if kind == "driving_quality":
+        paths = [Path(options["vehicle_config"])]
+        for value in options["evaluations"]:
+            path = Path(value)
+            paths.extend((path, path.with_name("track.csv")))
+            paths.extend(
+                inside(path.parent, row["trajectory_csv"])
+                for row in read_json(path)["episodes"]
+                if row["episode_kind"] == "full_lap"
+            )
+        return paths
     paths = [Path(options[key]) for key in FILE_OPTIONS & options.keys()]
     if kind in {"collect", "imitation"} and "config" not in options:
         paths.append(Path("configs/training/spa_initial.toml"))
@@ -123,6 +136,16 @@ def output_hashes(output):
 
 def command(kind, options, output):
     argv = [sys.executable, "-u", "-m", f"scripts.{MODULES[kind]}"]
+    if kind == "driving_quality":
+        return [
+            *argv,
+            *(str(Path(path).resolve()) for path in options["evaluations"]),
+            "--vehicle-config",
+            str(Path(options["vehicle_config"]).resolve()),
+            "--output",
+            str(output / "driving-quality.json"),
+            *(("--diagnostic-only",) if options.get("diagnostic_only") else ()),
+        ]
     for key, value in options.items():
         if (
             not re.fullmatch(r"[a-z][a-z0-9_]*", key)
@@ -149,7 +172,10 @@ def command(kind, options, output):
 
 
 def check_output(kind, output):
-    if kind == "evaluate":
+    if kind == "driving_quality":
+        if not read_json(output / "driving-quality.json")["matched"]:
+            raise ValueError(f"Missing matched driving quality analysis in {output}")
+    elif kind == "evaluate":
         evaluation = read_json(output / "evaluation.json")
         if not evaluation["episodes"] or not (output / "track.csv").is_file():
             raise ValueError(f"Missing evaluation traces in {output}")
@@ -277,6 +303,48 @@ def qualification(evaluation, suite):
     return result, issues
 
 
+def driving_quality_gate(match, gate, laps):
+    issues = []
+    bands = {
+        row["speed_mps"]: row
+        for row in match.get("road_and_speed", [])
+        if row["road"] == "straight"
+    }
+    if len(match.get("matched_seeds", [])) != laps:
+        issues.append("Driving quality requires all matched full-lap seeds")
+    for band in ("55-65", "65+"):
+        row = bands.get(band)
+        if (
+            row is None
+            or row["shared_seconds"]
+            < gate["min_shared_fraction"] * row["reference_seconds"]
+        ):
+            issues.append(f"Insufficient shared straight coverage at {band} m/s")
+    for band, station in (("55-65", 700), ("65+", 6500)):
+        coverage = bands.get(band, {}).get("station_coverage", {}).get(str(station))
+        if (
+            coverage is None
+            or coverage["shared_seconds"]
+            < gate["min_hotspot_fraction"] * coverage["reference_seconds"]
+        ):
+            issues.append(
+                f"Insufficient shared coverage at station {station} m, {band} m/s"
+            )
+    primary = bands.get("55-65")
+    reduction = None
+    if primary and primary["reference"]["hf_steer_rms_rad"] > 0:
+        reduction = 1 - (
+            primary["candidate"]["hf_steer_rms_rad"]
+            / primary["reference"]["hf_steer_rms_rad"]
+        )
+    if reduction is None or reduction < gate["min_reduction"]:
+        issues.append(
+            f"Driving quality requires {gate['min_reduction']:.0%} less high-pass "
+            "steering RMS on matched 55–65 m/s straights"
+        )
+    return reduction, issues
+
+
 class Experiment:
     def __init__(self, recipe_path, output_override):
         self.recipe_path = recipe_path.resolve()
@@ -288,6 +356,13 @@ class Experiment:
             raise ValueError("Recipe 'consumed' must be a boolean")
         self.output = Path(output_override or self.recipe["output_dir"]).resolve()
         self.steps = self.recipe["step"]
+        self.diagnostic_only = self.recipe.get("diagnostic_only", False)
+        if type(self.diagnostic_only) is not bool:
+            raise ValueError("Recipe 'diagnostic_only' must be a boolean")
+        if self.diagnostic_only and any(
+            step["kind"] not in ("evaluate", "driving_quality") for step in self.steps
+        ):
+            raise ValueError("Diagnostic recipes may only evaluate and analyze")
         names = [safe_name(step["name"]).casefold() for step in self.steps]
         if not names or len(set(names)) != len(names):
             raise ValueError("Provide unique step names")
@@ -344,7 +419,10 @@ class Experiment:
             check_output(kind, output)
             print("  Reused verified artifacts", flush=True)
             return
-        output.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "driving_quality":
+            output.mkdir(parents=True)
+        else:
+            output.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(argv, cwd=ROOT, check=True)
         check_output(kind, output)
         if any(
@@ -399,6 +477,31 @@ class Experiment:
                 )
             if "min_faster_laps" in suite and "reference" not in suite:
                 raise ValueError("A faster-laps gate needs a reference evaluation")
+            gate = suite.get("driving_quality")
+            if gate:
+                if "reference" not in suite or not suite.get("laps"):
+                    raise ValueError(
+                        "Driving quality requires a reference and full laps"
+                    )
+                for key in (
+                    "min_shared_fraction",
+                    "min_hotspot_fraction",
+                    "min_reduction",
+                ):
+                    if not 0 < gate[key] <= 1:
+                        raise ValueError(f"Driving quality {key} must be in (0, 1]")
+                reference = Path(suite["reference"])
+                reference_checkpoint = Path(gate["reference_checkpoint"])
+                checkpoint_files(reference_checkpoint)
+                provenance = read_json(reference)["provenance"]
+                for filename, key in (
+                    ("model.zip", "model_sha256"),
+                    ("normalization.pkl", "normalization_sha256"),
+                ):
+                    if digest(reference_checkpoint / filename) != provenance[key]:
+                        raise ValueError(
+                            f"Driving quality reference {key} differs from checkpoint"
+                        )
             for key in (
                 "laps",
                 "sections",
@@ -416,16 +519,31 @@ class Experiment:
                         if "reference" in suite
                         else ""
                     )
+                    + (
+                        f", require {gate['min_reduction']:.0%} less high-pass steering"
+                        if gate
+                        else ""
+                    )
                 )
         names = [name.casefold() for name, _ in candidates]
         if len(set(names)) != len(names):
             raise ValueError("Screen checkpoints must have distinct directory names")
+        selection = step.get("selection_candidates", [])
+        if selection and (
+            not isinstance(selection, list)
+            or any(name not in named for name in selection)
+            or patterns
+        ):
+            raise ValueError(
+                "Selection candidates must be explicitly named checkpoints"
+            )
         results = []
         for name, checkpoint in candidates:
             checkpoint_files(checkpoint)
             entry = {
                 "name": name,
                 "checkpoint": str(checkpoint),
+                "eligible_for_selection": not selection or name in selection,
                 "suites": {},
                 "qualified": True,
             }
@@ -438,7 +556,23 @@ class Experiment:
                     "device": step.get("device", "cpu"),
                 }
                 self.invoke("evaluate", options, path, dry_run)
+                gate = suite.get("driving_quality")
+                if gate:
+                    quality_path = inside(
+                        output, Path(name) / f"{suite['name']}-quality"
+                    )
+                    quality_options = {
+                        "evaluations": [
+                            suite["reference"],
+                            str(path / "evaluation.json"),
+                        ],
+                        "vehicle_config": gate["vehicle_config"],
+                    }
                 if dry_run:
+                    if gate:
+                        self.invoke(
+                            "driving_quality", quality_options, quality_path, True
+                        )
                     continue
                 evaluation = read_json(path / "evaluation.json")
                 result, issues = qualification(evaluation, suite)
@@ -469,6 +603,28 @@ class Experiment:
                             f"Pace gate requires {suite['min_faster_laps']} faster laps"
                         )
                 entry["suites"][suite["name"]] = {**result, "gate_issues": issues}
+                if gate and result["laps"]["completed"] == suite["laps"]:
+                    self.invoke("driving_quality", quality_options, quality_path, False)
+                    quality_report = quality_path / "driving-quality.json"
+                    (match,) = read_json(quality_report)["matched"]
+                    reduction, quality_issues = driving_quality_gate(
+                        match, gate, suite["laps"]
+                    )
+                    issues.extend(quality_issues)
+                    result_path = entry["suites"][suite["name"]]
+                    result_path["driving_quality"] = {
+                        "report": str(quality_report),
+                        "thresholds": {
+                            key: gate[key]
+                            for key in (
+                                "min_shared_fraction",
+                                "min_hotspot_fraction",
+                                "min_reduction",
+                            )
+                        },
+                        "straight_55_65_reduction": reduction,
+                        "matched": match,
+                    }
                 print(
                     f"  {result['laps']['completed']}/{result['laps']['total']} laps, "
                     f"{result['sections']['completed']}/{result['sections']['total']} sections, "
@@ -509,7 +665,8 @@ class Experiment:
                 comparisons.append({**pair, "reason": "A suite was not reached"})
         if dry_run:
             return {}
-        qualified = [entry for entry in results if entry["qualified"]]
+        eligible = [entry for entry in results if entry["eligible_for_selection"]]
+        qualified = [entry for entry in eligible if entry["qualified"]]
 
         def score(entry):
             return next(
@@ -524,13 +681,18 @@ class Experiment:
 
         selected = min(qualified, key=score)["checkpoint"] if qualified else None
         print(
-            f"[{step['name']}] {len(qualified)}/{len(results)} qualified"
+            f"[{step['name']}] {len(qualified)}/{len(eligible)} eligible checkpoints qualified"
             + (f", selected {Path(selected).name}" if selected else ""),
             flush=True,
         )
         return {
             "candidates": results,
             "selected_checkpoint": selected,
+            "selected_checkpoint_sha256": {
+                path.name: digest(path) for path in checkpoint_files(Path(selected))
+            }
+            if selected
+            else None,
             "comparisons": comparisons,
         }
 
@@ -538,6 +700,8 @@ class Experiment:
         self.check_pins()
         if dry_run and self.consumed:
             print(f"Archived plan for consumed protocol: {self.recipe_path.name}")
+        if dry_run and self.diagnostic_only:
+            print(f"Diagnostic-only development plan: {self.recipe_path.name}")
         for raw_step in self.steps:
             step = self.expand(raw_step)
             name, kind = step["name"], step["kind"]
@@ -551,9 +715,29 @@ class Experiment:
             else:
                 if kind not in MODULES:
                     raise ValueError(f"Unknown step kind {kind!r} in {name}")
-                self.invoke(kind, step.get("options", {}), output, dry_run)
+                options = step.get("options", {})
+                paired_diagnostics = self.diagnostic_only and kind == "driving_quality"
+                if paired_diagnostics:
+                    options = {**options, "diagnostic_only": True}
+                self.invoke(kind, options, output, dry_run)
                 if not dry_run:
                     self.results[name] = {"output": str(output), "status": "complete"}
+                    if paired_diagnostics:
+                        evaluations = [
+                            (str(path), read_json(Path(path)))
+                            for path in options["evaluations"]
+                        ]
+                        self.results[name]["paired_pace"] = [
+                            {
+                                "reference": reference_path,
+                                "candidate": candidate_path,
+                                **comparison(reference, candidate),
+                            }
+                            for (reference_path, reference), (
+                                candidate_path,
+                                candidate,
+                            ) in combinations(evaluations, 2)
+                        ]
                     if kind == "collect" and step.get("require_complete", False):
                         episodes = read_json(output / "manifest.json")["episodes"]
                         failures = [
@@ -604,6 +788,7 @@ class Experiment:
             for package in (
                 "gymnasium",
                 "numpy",
+                "pandas",
                 "scipy",
                 "stable-baselines3",
                 "torch",
@@ -615,9 +800,12 @@ class Experiment:
                     self.packages[package] = None
             record = {
                 "recipe": str(self.recipe_path),
+                "recipe_sha256": digest(self.recipe_path),
                 "pins": self.pins,
                 "steps": self.results,
             }
+            if self.diagnostic_only:
+                record["purpose"] = "diagnostic"
             try:
                 status = self.run_steps(dry_run=False)
             except (

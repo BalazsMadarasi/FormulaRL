@@ -20,6 +20,7 @@ from scripts.run_experiment import (
     Experiment,
     command,
     comparison,
+    driving_quality_gate,
     input_files,
     qualification,
 )
@@ -132,6 +133,83 @@ def test_experiment_input_provenance_requires_full_option_names(tmp_path):
     paths = input_files("imitation", {"data": str(tmp_path)})
     assert tmp_path / "manifest.json" in paths
     assert tmp_path / "decisions.npz" in paths
+
+
+def test_steering_gate_requires_reduction_and_speed_station_overlap():
+    gate = {
+        "min_reduction": 0.30,
+        "min_shared_fraction": 0.90,
+        "min_hotspot_fraction": 0.80,
+    }
+    bands = [
+        {
+            "road": "straight",
+            "speed_mps": band,
+            "reference_seconds": 10.0,
+            "shared_seconds": 9.5,
+            "station_coverage": {
+                station: {"reference_seconds": 1.0, "shared_seconds": 0.9}
+            },
+            "reference": {"hf_steer_rms_rad": 0.003},
+            "candidate": {"hf_steer_rms_rad": 0.002},
+        }
+        for band, station in [("55-65", "700"), ("65+", "6500")]
+    ]
+    match = {"matched_seeds": [11, 12], "road_and_speed": bands}
+    reduction, issues = driving_quality_gate(match, gate, laps=2)
+    assert reduction == pytest.approx(1 / 3)
+    assert not issues
+
+    bands[0]["candidate"]["hf_steer_rms_rad"] = 0.0025
+    bands[0]["shared_seconds"] = 8.0
+    bands[1]["station_coverage"]["6500"]["shared_seconds"] = 0.0
+    match["matched_seeds"].pop()
+    _, issues = driving_quality_gate(match, gate, laps=2)
+    assert len(issues) == 4
+
+
+def test_diagnostic_recipe_reports_paired_failures_without_screening(
+    tmp_path, monkeypatch
+):
+    recipe = tmp_path / "recipe.toml"
+    recipe.write_text(
+        'version = 1\ndiagnostic_only = true\n[[step]]\nname = "quality"\n'
+        'kind = "driving_quality"\n',
+        encoding="utf-8",
+    )
+    run = evaluate_policy(
+        TrainingConfig(time_limit_s=0.11),
+        baseline="random",
+        seeds=(31,),
+        artifact_metadata={"protocol_sha256": "test-protocol"},
+    )
+    paths = [tmp_path / f"{name}.json" for name in ("reference", "candidate")]
+    for path in paths:
+        path.write_text(json.dumps(run), encoding="utf-8")
+    experiment = Experiment(recipe, tmp_path / "output")
+    experiment.steps[0]["options"] = {"evaluations": [str(path) for path in paths]}
+
+    def invoke(kind, options, output, dry_run):
+        assert kind == "driving_quality"
+        assert options["diagnostic_only"] is True
+        assert not dry_run
+
+    monkeypatch.setattr(experiment, "invoke", invoke)
+    assert experiment.run() == 0
+    report = json.loads((experiment.output / "experiment-report.json").read_text())
+    assert report["purpose"] == "diagnostic"
+    (paired,) = report["steps"]["quality"]["paired_pace"]
+    assert paired["expected_laps"] == 1
+    assert paired["paired_laps"] == 0
+    assert paired["paired_median_delta_s"] is None
+    assert paired["episodes"][0]["candidate_outcome"] == "time_limit"
+
+    recipe.write_text(
+        recipe.read_text(encoding="utf-8").replace("driving_quality", "screen"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="only evaluate and analyze"):
+        Experiment(recipe, tmp_path / "output")
 
 
 def test_consumed_qualification_refuses_to_launch(tmp_path):
