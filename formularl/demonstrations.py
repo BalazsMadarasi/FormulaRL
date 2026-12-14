@@ -81,6 +81,7 @@ def collect_episode(
     executed: list[Array] = []
     expert_executed: list[bool] = []
     state_rows: list[tuple[float, ...]] = []
+    projection_statuses: list[str] = []
     takeovers: list[dict[str, float | int | bool]] = []
     takeover_until = 0
     noise_until = 0
@@ -133,6 +134,8 @@ def collect_episode(
             action = np.clip(label + perturbation, -1.0, 1.0)
             perturbations.append(perturbation)
             use_expert = bool(np.array_equal(action, label))
+        if getattr(env, "racing_plan", None) is not None:
+            projection_statuses.append(info.get("projection_status", "ok"))
         observations.append(observation)
         labels.append(label)
         executed.append(action)
@@ -181,6 +184,29 @@ def collect_episode(
         ),
         **dict(zip(columns, np.asarray(state_rows).T, strict=True)),
     }
+    if projection_statuses:
+        from formularl.driving_env import (
+            SPA_OBSERVATION_FIELDS,
+            SPA_PLAN_CURRENT_FIELDS,
+        )
+
+        start = len(SPA_OBSERVATION_FIELDS)
+        lateral, sine, cosine = (
+            start + SPA_PLAN_CURRENT_FIELDS.index(name)
+            for name in (
+                "line_lateral_error",
+                "line_heading_error_sin",
+                "line_heading_error_cos",
+            )
+        )
+        rows.update(
+            line_tracking_error_m=rows["observations"][:, lateral] * 6,
+            line_heading_error_rad=np.arctan2(
+                rows["observations"][:, sine], rows["observations"][:, cosine]
+            ),
+            expert_action_saturated=np.abs(rows["expert_actions"]) >= 1,
+            projection_status=np.asarray(projection_statuses),
+        )
     if noise is not None:
         rows["sampled_action_noise"] = np.asarray(perturbations, dtype=np.float32)
     metadata = {

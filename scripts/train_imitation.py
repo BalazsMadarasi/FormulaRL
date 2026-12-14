@@ -13,6 +13,9 @@ def main() -> None:
     parser.add_argument(
         "--config", type=Path, default=Path("configs/training/spa_initial.toml")
     )
+    parser.add_argument(
+        "--spa-plan", type=Path, help="Enable spa-plan-v1 with this frozen plan."
+    )
     parser.add_argument("--data", type=Path, nargs="+", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
@@ -52,6 +55,8 @@ def main() -> None:
         seed=args.seed,
         deterministic=True,
     )
+    if args.spa_plan is not None:
+        config = replace(config, spa_plan_path=str(args.spa_plan))
     result = fit_actor(
         config,
         args.data,

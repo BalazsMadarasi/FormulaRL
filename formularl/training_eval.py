@@ -545,7 +545,7 @@ def evaluate_policy(
                 if output_dir is None
                 else output_dir / f"seed_{scenario.seed}.csv",
                 config.gamma,
-                getattr(controller, "racing_plan", None),
+                getattr(controller, "racing_plan", None) or base.racing_plan,
             )
             for scenario in scenarios
         ]

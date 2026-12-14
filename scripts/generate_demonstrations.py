@@ -24,7 +24,7 @@ from formularl.demonstrations import (
     collect_episode,
     summarize_coverage,
 )
-from formularl.driving_env import CONTROL_DT_S, PHYSICS_DT_S, SPA_OBSERVATION_FIELDS
+from formularl.driving_env import CONTROL_DT_S, PHYSICS_DT_S
 from formularl.spa_controller import (
     MIN_PLAN_SPEED_MPS,
     PROFILE_SPACING_M,
@@ -34,10 +34,12 @@ from formularl.spa_controller import (
 from formularl.spa_track import SpaTrack
 from formularl.training_config import (
     ROOT,
+    TrainingConfig,
     load_config,
     make_driving_env,
     profile_path,
     spa_geometry_path,
+    spa_plan_identity,
 )
 from formularl.vehicle_dynamics import MIN_DYNAMIC_SPEED_MPS
 from scripts.benchmark_driving_env import peak_working_set_mib
@@ -61,7 +63,10 @@ def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
     )
     holdout = args.learner is None and not args.train_only
     for i in range(1, args.laps):
-        split = "validation" if holdout and i % 4 == 3 else "train"
+        validation_stride = 3 if args.config_resolved.spa_plan_path else 4
+        split = (
+            "validation" if holdout and (i + 1) % validation_stride == 0 else "train"
+        )
         options = {
             "randomize_station": True,
             "randomize": True,
@@ -71,9 +76,13 @@ def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
             DemonstrationCase(f"random-lap-{i:02}", seed + i, split, options, ceiling)
         )
     for i, station in enumerate(args.focus_stations):
+        validation_family = i % 4 == 3
         for j in range(args.sections_per_station):
             case_seed = seed + 100 + i * args.sections_per_station + j
-            split = "validation" if holdout and j == 2 else "train"
+            validation = (
+                validation_family if args.config_resolved.spa_plan_path else j == 2
+            )
+            split = "validation" if holdout and validation else "train"
             options = {
                 "start_station_m": station - float(rng.uniform(110.0, 270.0)),
                 "section_length_m": args.section_length_m,
@@ -109,13 +118,14 @@ def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
 
 class RolloutWorker:
     def __init__(self, args: argparse.Namespace):
-        config = load_config(args.config)
+        config = args.config_resolved
         if args.scenarios is not None:
             config = replace(config, time_limit_s=args.scenario_horizon)
         self.env = make_driving_env(config, evaluation=True)
         if not isinstance(self.env.track, SpaTrack):
             raise TypeError("Expert demonstration collection requires Spa geometry.")
         self.controllers: dict[float, SpaController] = {}
+        self.traction_reserve = getattr(args, "spa_traction_reserve", False)
         self.limits = SpaPlanLimits(**args.expert_settings.get("limits", {}))
         self.profile_section_starts = args.profile_section_starts
         self.expert_probability = args.expert_probability
@@ -136,6 +146,8 @@ class RolloutWorker:
                 manifest["observation_schema"] != self.env.observation_schema
                 or manifest["run_metadata"]["simulation_geometry_sha256"]
                 != self.env.track.geometry_sha256
+                or manifest["run_metadata"].get("racing_plan")
+                != spa_plan_identity(config)
                 or manifest["config"]["vehicle_profile"] != config.vehicle_profile
             ):
                 raise ValueError(
@@ -158,6 +170,8 @@ class RolloutWorker:
                 self.env.road,
                 speed_ceiling_mps=ceiling,
                 limits=self.limits,
+                racing_plan=self.env.racing_plan,
+                traction_reserve=self.traction_reserve,
             )
         expert = self.controllers[ceiling]
         options = case.reset_options
@@ -226,7 +240,7 @@ def write_dataset(
     dataset = args.output_dir / "decisions.npz"
     np.savez_compressed(dataset, **rows)
 
-    config = load_config(args.config)
+    config = args.config_resolved
     geometry = spa_geometry_path(config)
     track = SpaTrack.load(geometry)
     argv = [
@@ -268,8 +282,12 @@ def write_dataset(
                 str(args.ceiling_probe_start_m),
             )
         )
-    if args.expert_settings_file is not None:
+    if args.expert_settings_file is not None and args.teacher_selection is None:
         argv.extend(("--expert-settings", str(args.expert_settings_file)))
+    if args.spa_plan is not None:
+        argv.extend(("--spa-plan", str(args.spa_plan)))
+    if args.teacher_selection is not None:
+        argv.extend(("--teacher-selection", str(args.teacher_selection)))
     if args.profile_section_starts:
         argv.append("--profile-section-starts")
     if args.learner is not None:
@@ -314,7 +332,16 @@ def write_dataset(
     manifest = {
         "schema_version": 1,
         "observation_schema": config.observation_schema,
-        "observation_fields": SPA_OBSERVATION_FIELDS,
+        **(
+            {
+                "racing_plan": spa_plan_identity(config),
+                "teacher_selection": _fingerprint(args.teacher_selection),
+                "spa_traction_reserve": args.spa_traction_reserve,
+            }
+            if config.spa_plan_path
+            else {}
+        ),
+        "observation_fields": config.observation_fields,
         "action_schema": ACTION_SCHEMA,
         "action_fields": ("normalized_steering", "signed_throttle_and_brake"),
         "control_interval_s": CONTROL_DT_S,
@@ -381,6 +408,8 @@ def write_dataset(
             for name in (
                 "formularl/driving_env.py",
                 "formularl/spa_controller.py",
+                "formularl/spa_racing_plan.py",
+                "formularl/training_config.py",
                 "formularl/demonstrations.py",
                 "scripts/generate_demonstrations.py",
             )
@@ -429,10 +458,105 @@ def _record_result(result: Collection) -> None:
     )
 
 
+def check_teacher(
+    config: TrainingConfig, selection: Path
+) -> tuple[Path, bool, set[int]]:
+    """Require the reviewed selection and matching independent driving evidence."""
+    from scripts.run_experiment import evaluation_gate
+
+    record = json.loads(selection.read_text(encoding="utf-8"))
+    development, independent = record["development"], record["independent"]
+    if (
+        record["schema_version"] != 1
+        or record["status"] != "complete"
+        or development["pace_and_reliability_gates_passed"] is not True
+        or development["steering_stability_passed"] is not True
+        or independent.get("driven") is not True
+        or independent.get("passed") is not True
+    ):
+        raise ValueError(
+            "Teacher is blocked pending development acceptance and independent qualification."
+        )
+    candidate = record["candidate"]
+    identity = spa_plan_identity(config)
+    assert identity is not None
+    if candidate["plan_sha256"] != identity["sha256"]:
+        raise ValueError("Selected teacher and observation plan hashes differ.")
+    settings_path = Path(candidate["expert_settings"])
+    reserve = candidate["spa_traction_reserve"]
+    if type(reserve) is not bool:
+        raise ValueError("Expected the frozen teacher traction reserve flag.")
+    evidence_path = Path(independent["evaluation"])
+    fingerprints = record["fingerprints"]
+    for path in (
+        Path(candidate["plan"]),
+        Path(candidate["plan"]).with_suffix(".manifest.json"),
+        settings_path,
+        evidence_path,
+        Path(independent["reference_evaluation"]),
+        Path(independent["protocol"]),
+    ):
+        if _fingerprint(path)["sha256"] != fingerprints[path.as_posix()]:
+            raise ValueError(f"Teacher qualification fingerprint differs for {path}.")
+    if (
+        _fingerprint(Path(candidate["plan"]).with_suffix(".manifest.json"))["sha256"]
+        != identity["manifest_sha256"]
+    ):
+        raise ValueError(
+            "Selected teacher plan manifest differs from the observation plan."
+        )
+    evaluation = json.loads(evidence_path.read_text(encoding="utf-8"))
+    provenance = evaluation["provenance"]
+    gate = evaluation_gate(
+        evaluation,
+        {
+            "laps": 10,
+            "sections": 6,
+            "max_invalid_projections": 0,
+            "max_median_lap_time_s": 143.0,
+            "max_paired_delta_s": -0.5,
+            "reference": independent["reference_evaluation"],
+        },
+    )
+    reference = json.loads(
+        Path(independent["reference_evaluation"]).read_text(encoding="utf-8")
+    )
+    if (
+        gate["gate_issues"]
+        or gate["comparison"]["paired_laps"] != 10
+        or reference["policy"] != "controller"
+        or reference["provenance"].get("racing_plan_sha256") is not None
+        or reference["provenance"].get("expert_settings_sha256")
+        != _fingerprint(ROOT / "configs/training/spa_milestone8_expert_280.json")[
+            "sha256"
+        ]
+        or reference["provenance"]["protocol_sha256"] != provenance["protocol_sha256"]
+        or evaluation["seeds"] != reference["seeds"]
+        or evaluation["policy"] != "controller"
+        or any(
+            row["terminal_physics_status"] != "ok"
+            or row["outcome"] not in ("lap_complete", "section_complete")
+            for row in evaluation["episodes"]
+        )
+        or evaluation["geometry_sha256"]
+        != _fingerprint(spa_geometry_path(config))["sha256"]
+        or evaluation["vehicle_profile"] != config.vehicle_profile
+        or provenance["racing_plan_sha256"] != identity["sha256"]
+        or provenance["expert_settings_sha256"] != _fingerprint(settings_path)["sha256"]
+        or provenance.get("spa_traction_reserve", False) != reserve
+        or provenance["protocol_sha256"]
+        != _fingerprint(Path(independent["protocol"]))["sha256"]
+    ):
+        raise ValueError(
+            "Independent qualification evidence does not match the frozen teacher."
+        )
+    return settings_path, reserve, set(evaluation["seeds"])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--seed", type=int, default=1707)
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument(
@@ -449,6 +573,19 @@ def main() -> None:
         "--focus-stations", type=float, nargs="+", default=DIFFICULT_STATIONS_M
     )
     parser.add_argument("--compare-expert-ceiling", action="store_true")
+    parser.add_argument(
+        "--spa-plan", type=Path, help="Enable spa-plan-v1 with this frozen plan."
+    )
+    parser.add_argument(
+        "--teacher-selection",
+        type=Path,
+        help="Reviewed optimized expert selection with independent evidence.",
+    )
+    parser.add_argument(
+        "--check-teacher",
+        action="store_true",
+        help="Check qualified teacher readiness without collecting.",
+    )
     parser.add_argument("--expert-settings", dest="expert_settings_file", type=Path)
     parser.add_argument(
         "--profile-section-starts",
@@ -480,6 +617,33 @@ def main() -> None:
         help="Return control to the learner after this many expert decisions.",
     )
     args = parser.parse_args()
+    if args.output_dir is None and not args.check_teacher:
+        parser.error("--output-dir is required for collection.")
+    try:
+        args.config_resolved = load_config(args.config)
+        if args.spa_plan is not None:
+            args.config_resolved = replace(
+                args.config_resolved, spa_plan_path=str(args.spa_plan)
+            )
+        reserved_seeds = set()
+        if args.config_resolved.spa_plan_path:
+            if (
+                args.teacher_selection is None
+                or args.expert_settings_file
+                or args.compare_expert_ceiling
+            ):
+                raise ValueError(
+                    "Plan collection requires --teacher-selection with frozen settings."
+                )
+            (
+                args.expert_settings_file,
+                args.spa_traction_reserve,
+                reserved_seeds,
+            ) = check_teacher(args.config_resolved, args.teacher_selection)
+        elif args.teacher_selection or args.check_teacher:
+            raise ValueError("Teacher readiness requires a Spa plan.")
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        parser.error(str(error))
     if args.scenarios is not None:
         from formularl.training_eval import load_evaluation_protocol
 
@@ -583,7 +747,24 @@ def main() -> None:
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(variable, "1")
 
+    if args.check_teacher:
+        # Construct the teacher to verify the plan context and controller settings.
+        worker = RolloutWorker(args)
+        with worker.env:
+            SpaController(
+                worker.env.track,
+                worker.env.parameters,
+                worker.env.road,
+                speed_ceiling_mps=args.expert_settings["speed_ceiling_mps"],
+                limits=worker.limits,
+                racing_plan=worker.env.racing_plan,
+                traction_reserve=worker.traction_reserve,
+            )
+        print("Frozen optimized teacher is eligible for collection.")
+        return
     cases = scenarios(args)
+    if reserved_seeds.intersection(case.seed for case in cases):
+        parser.error("Collection seeds overlap the teacher's independent protocol.")
     if not cases:
         parser.error("Select at least one full lap, section or ceiling probe.")
     args.output_dir.mkdir(parents=True, exist_ok=False)

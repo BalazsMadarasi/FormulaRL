@@ -34,8 +34,6 @@ from stable_baselines3.common.vec_env import (
 
 from formularl.driving_env import (
     ANALYTICAL_OBSERVATION_SCHEMA,
-    OBSERVATION_FIELDS,
-    SPA_OBSERVATION_FIELDS,
 )
 from formularl.training_config import (
     ROOT,
@@ -44,6 +42,7 @@ from formularl.training_config import (
     make_driving_env,
     profile_path,
     spa_geometry_path,
+    spa_plan_identity,
 )
 from formularl.training_observability import OperationalMonitor, operational_monitor
 
@@ -327,6 +326,8 @@ def run_metadata(config: TrainingConfig, device: str) -> dict:
     }
     if config.circuit == "spa":
         metadata["simulation_geometry_sha256"] = _spa_geometry_digest(config)
+    if config.spa_plan_path is not None:
+        metadata["racing_plan"] = spa_plan_identity(config)
     return metadata
 
 
@@ -335,6 +336,18 @@ def _spa_geometry_digest(config: TrainingConfig) -> str:
 
 
 def _check_checkpoint_geometry(config: TrainingConfig, manifest: dict) -> None:
+    if config.spa_plan_path is not None:
+        metadata = manifest["run_metadata"]
+        identity = spa_plan_identity(config)
+        profile = profile_path(config.vehicle_profile)
+        if (
+            metadata.get("racing_plan") != identity
+            or metadata["source_sha256"].get(f"configs/{profile.name}")
+            != hashlib.sha256(profile.read_bytes()).hexdigest()
+        ):
+            raise ValueError(
+                "Checkpoint Spa plan or vehicle profile fingerprint differs."
+            )
     if config.circuit == "spa":
         recorded = manifest["run_metadata"].get("simulation_geometry_sha256")
         if recorded != _spa_geometry_digest(config):
@@ -377,10 +390,9 @@ def load_policy(
     config = config_from_dict(manifest["config"])
     _check_checkpoint_geometry(config, manifest)
     model = ALGORITHMS[config.algorithm].load(root / "model.zip", device=device)
-    fields = SPA_OBSERVATION_FIELDS if config.circuit == "spa" else OBSERVATION_FIELDS
-    if model.observation_space.shape != (len(fields),) or model.action_space.shape != (
-        2,
-    ):
+    if model.observation_space.shape != (
+        len(config.observation_fields),
+    ) or model.action_space.shape != (2,):
         raise ValueError(
             "Checkpoint model spaces are incompatible with its driving observation schema."
         )

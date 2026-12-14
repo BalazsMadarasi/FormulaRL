@@ -61,6 +61,11 @@ def main() -> None:
 
         manifest = read_checkpoint(args.checkpoint)
         config = config_from_dict(manifest["config"])
+        if config.spa_plan_path:
+            provenance["racing_plan"] = str(Path(config.spa_plan_path).resolve())
+            provenance["racing_plan_sha256"] = manifest["run_metadata"]["racing_plan"][
+                "sha256"
+            ]
         provenance.update(
             checkpoint=str(args.checkpoint.resolve()),
             checkpoint_timesteps=manifest["timesteps"],

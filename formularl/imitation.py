@@ -3,6 +3,7 @@
 import hashlib
 import json
 from contextlib import ExitStack
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
@@ -27,7 +28,13 @@ from formularl.training import (
     run_metadata,
     save_checkpoint,
 )
-from formularl.training_config import TrainingConfig, profile_path, spa_geometry_path
+from formularl.training_config import (
+    ROOT,
+    TrainingConfig,
+    profile_path,
+    spa_geometry_path,
+    spa_plan_identity,
+)
 
 EPISODE_CONTEXT = tuple(
     SPA_OBSERVATION_FIELDS.index(field) for field in ("lap_progress", "time_remaining")
@@ -71,6 +78,37 @@ def _read_dataset(
         or any(manifest[key]["sha256"] != value for key, value in actual_hashes.items())
     ):
         raise ValueError(f"Schema or fingerprint mismatch in {path}.")
+    if config.spa_plan_path is not None and (
+        manifest.get("racing_plan") != spa_plan_identity(config)
+        or tuple(manifest.get("observation_fields", ())) != config.observation_fields
+        or not manifest.get("teacher_selection")
+        or type(manifest.get("spa_traction_reserve")) is not bool
+    ):
+        raise ValueError(
+            f"Plan observation or qualified teacher identity differs in {path}."
+        )
+    if config.spa_plan_path is not None:
+        from scripts.generate_demonstrations import check_teacher
+
+        selection = manifest["teacher_selection"]
+        selection_path = ROOT / selection["path"]
+        if (
+            hashlib.sha256(selection_path.read_bytes()).hexdigest()
+            != selection["sha256"]
+        ):
+            raise ValueError(f"Teacher selection fingerprint differs in {path}.")
+        settings_path, reserve, reserved_seeds = check_teacher(config, selection_path)
+        if (
+            manifest["spa_traction_reserve"] != reserve
+            or manifest["expert_settings"]["settings_file"]["sha256"]
+            != hashlib.sha256(settings_path.read_bytes()).hexdigest()
+            or reserved_seeds.intersection(
+                episode["seed"] for episode in manifest["episodes"]
+            )
+        ):
+            raise ValueError(
+                f"Teacher settings or episode seeds differ from eligibility in {path}."
+            )
     with np.load(archive_path, allow_pickle=False) as archive:
         observations = archive["observations"]
         actions = archive["expert_actions"]
@@ -81,7 +119,7 @@ def _read_dataset(
             steps = archive["step_index"]
     rows = len(observations)
     if (
-        observations.shape != (rows, len(SPA_OBSERVATION_FIELDS))
+        observations.shape != (rows, len(config.observation_fields))
         or actions.shape != (rows, 2)
         or observations.dtype != np.float32
         or actions.dtype != np.float32
@@ -213,6 +251,23 @@ def fit_actor(
         _read_dataset(path, config, bool(steering_sequence_weight)) for path in datasets
     ]
     loaded = [(manifest, data) for manifest, data, _, _ in archives]
+    plan_conditioned = config.spa_plan_path is not None
+    if plan_conditioned:
+        teacher = loaded[0][0]
+        seen_seeds = set()
+        for manifest, _ in loaded:
+            seeds = [episode["seed"] for episode in manifest["episodes"]]
+            if (
+                len(set(seeds)) != len(seeds)
+                or seen_seeds.intersection(seeds)
+                or manifest["teacher_selection"]["sha256"]
+                != teacher["teacher_selection"]["sha256"]
+                or manifest["spa_traction_reserve"] != teacher["spa_traction_reserve"]
+            ):
+                raise ValueError(
+                    "Plan imitation requires distinct episode seeds and one qualified teacher."
+                )
+            seen_seeds.update(seeds)
     sequence_offsets = np.cumsum([0, *(len(data[0]) for _, data in loaded)])
     centers = np.concatenate(
         [
@@ -240,6 +295,19 @@ def fit_actor(
     device = configure_torch(config)
     config = replace(config, device=device, n_envs=1, vec_env="dummy")
     metadata = run_metadata(config, device)
+    floors = dict(RECOVERY_STD_FLOORS) if recovery_normalization else {}
+    if plan_conditioned:
+        floors.update(
+            {
+                field: 0.02
+                for field in config.observation_fields[len(SPA_OBSERVATION_FIELDS) :]
+            }
+        )
+        metadata["teacher_selection"] = teacher["teacher_selection"]
+        metadata["spa_traction_reserve"] = teacher["spa_traction_reserve"]
+        metadata["teacher_expert_settings"] = teacher["expert_settings"][
+            "settings_file"
+        ]
     metadata["imitation"] = {
         "datasets": [
             {
@@ -255,7 +323,9 @@ def fit_actor(
         "initialize_actor": str(initialize_actor)
         if initialize_actor is not None
         else None,
-        "optimizer": "supervised Adam (not exported)",
+        "optimizer": "serialized policy Adam"
+        if plan_conditioned
+        else "supervised Adam (not exported)",
         "critic": "fresh SB3 initialization",
         "loss": "weighted scaled MSE of unsquashed Gaussian means",
         "masked_observation_fields": [
@@ -271,11 +341,10 @@ def fit_actor(
         "checkpoint_every": checkpoint_every,
         "retain_parent_fraction": retain_parent_fraction,
         "normalization_fit": "aggregate" if recovery_normalization else "expert",
-        "normalization_std_floors": RECOVERY_STD_FLOORS
-        if recovery_normalization
-        else {},
+        "normalization_std_floors": floors,
     }
     if initialize_actor is not None:
+        metadata["imitation"]["normalization_std_floors"] = {}
         metadata["imitation"]["normalization_fit"] = "source checkpoint"
     if steering_sequence_weight:
         metadata["imitation"]["steering_sequence"] = {
@@ -301,10 +370,9 @@ def fit_actor(
             vector.obs_rms.update(
                 train_obs if recovery_normalization else loaded[0][1][0]
             )
-            if recovery_normalization:
-                for field, floor in RECOVERY_STD_FLOORS.items():
-                    i = SPA_OBSERVATION_FIELDS.index(field)
-                    vector.obs_rms.var[i] = max(vector.obs_rms.var[i], floor**2)
+            for field, floor in floors.items():
+                i = config.observation_fields.index(field)
+                vector.obs_rms.var[i] = max(vector.obs_rms.var[i], floor**2)
         vector.training = False
         vector.norm_reward = False
         model = make_model(config, vector)
@@ -321,6 +389,7 @@ def fit_actor(
                 not isinstance(previous, PPO)
                 or norm is None
                 or not norm.norm_obs
+                or previous_metadata.get("racing_plan") != metadata.get("racing_plan")
                 or previous_metadata.get("simulation_geometry_sha256")
                 != metadata["simulation_geometry_sha256"]
                 or previous_metadata["source_sha256"].get(profile_key)
@@ -339,14 +408,20 @@ def fit_actor(
         first_layer = policy.mlp_extractor.policy_net[0]
         with torch.no_grad():
             first_layer.weight[:, EPISODE_CONTEXT] = 0
-        optimizer = torch.optim.Adam(
-            [
-                *policy.pi_features_extractor.parameters(),
-                *policy.mlp_extractor.policy_net.parameters(),
-                *policy.action_net.parameters(),
-            ],
-            lr=learning_rate,
-        )
+        if plan_conditioned:
+            optimizer = policy.optimizer
+            for group in optimizer.param_groups:
+                group["lr"] = learning_rate
+        else:
+            optimizer = torch.optim.Adam(
+                [
+                    *policy.pi_features_extractor.parameters(),
+                    *policy.mlp_extractor.policy_net.parameters(),
+                    *policy.action_net.parameters(),
+                ],
+                lr=learning_rate,
+            )
+        best_optimizer_state = None
         train_obs = vector.normalize_obs(train_obs)
         val_obs = vector.normalize_obs(val_obs)
         train_obs[:, EPISODE_CONTEXT] = 0
@@ -463,6 +538,8 @@ def fit_actor(
                     key: value.detach().clone()
                     for key, value in policy.state_dict().items()
                 }
+                if plan_conditioned:
+                    best_optimizer_state = deepcopy(optimizer.state_dict())
             if epoch == 1 or epoch % 10 == 0:
                 print(
                     f"Epoch {epoch:>3} | validation loss {score:.5f} | best epoch {best_epoch}",
@@ -483,6 +560,8 @@ def fit_actor(
         metadata["imitation"].update(epoch=epoch, supervised_optimizer_steps=steps)
         save_checkpoint(final, model, config, metadata, [], kind="bc-final")
         policy.load_state_dict(best_state)
+        if best_optimizer_state is not None:
+            optimizer.load_state_dict(best_optimizer_state)
         best = output / "checkpoints" / f"bc-best-epoch-{best_epoch:03d}"
         metadata["imitation"].update(
             epoch=best_epoch,

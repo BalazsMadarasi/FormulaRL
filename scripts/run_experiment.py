@@ -38,6 +38,7 @@ FILE_OPTIONS = {
     "planner_settings",
     "spa_plan",
     "source_plan",
+    "teacher_selection",
 }
 PROVENANCE_OPTIONS = CHECKPOINT_OPTIONS | FILE_OPTIONS | {"data", "circuit"}
 PROFILE_FILES = {
@@ -148,6 +149,12 @@ def input_files(kind, options):
         config = read_toml(Path("configs/training/spa_initial.toml"))
     else:
         config = {}
+    if "spa_plan" not in options and config.get("spa_plan_path"):
+        plan = Path(config["spa_plan_path"])
+        paths.extend((plan, plan.with_suffix(".manifest.json")))
+    if "teacher_selection" in options:
+        selection = read_json(Path(options["teacher_selection"]))
+        paths.extend(Path(path) for path in selection["fingerprints"])
     paths.append(Path(PROFILE_FILES[config.get("vehicle_profile", "calibrated")]))
     if options.get("circuit", config.get("circuit")) == "spa":
         geometry = Path(
