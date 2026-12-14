@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "status": "blocked",
+  "decision": "pace-280 is frozen for verification. No optimized expert clears all development acceptance criteria.",
+  "performance_leader": "unpaced",
+  "recipe": "configs/experiments/spa_milestone10b_longitudinal.toml",
+  "recipe_sha256": "f2f870c69ca7c8e9d2af366aef6b3f032dfd260318fbbc9ca957f4a73f83deb2",
+  "candidate": {
+    "name": "pace-280",
+    "pace_ceiling_kmh": 280,
+    "numerical_ceiling_mps": 77.77777777777777,
+    "controller": "formularl.spa_controller.SpaController",
+    "spa_traction_reserve": true,
+    "drive_mode": "closed DRS",
+    "plan": "outputs/training/experiments/m10b-longitudinal/profiles/pace-280/plan.npz",
+    "plan_sha256": "c14ba36afc7aedfd027587812d49aa0688f40b98f1f744f75864d4ce233a112e",
+    "expert_settings": "outputs/training/experiments/m10b-longitudinal/profiles/pace-280/expert-settings.json",
+    "source_line_plan_sha256": "b85cca99d5027f320a90338afe9b45e9d7ef0e0727678a51eaef1da749e98f6a",
+    "profile_solver": "fixed-line speed-local cyclic envelope",
+    "profile_grid_spacing_m": 2,
+    "speed_grid_spacing_mps": 0.5,
+    "dense_audit_spacing_m": 0.5,
+    "speed_reserve_factor": 1,
+    "expert_limits": {
+      "acceleration_mps2": 9,
+      "braking_mps2": 12,
+      "lateral_acceleration_mps2": 18,
+      "tyre_capacity_fraction": 0.82
+    },
+    "geometry_sha256": "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16",
+    "historical_bank": false,
+    "vehicle_parameters_sha256": "481d433a02b875f9e6691ce05e54e08c42c858a1eb39cfd6639e73e65a71cb52",
+    "road_parameters_sha256": "7670d759b5f3ab9ee76c29db2c78a2662e534b3abe5a37377e1e8cacfddf791b"
+  },
+  "development": {
+    "screen_sections": "7/7",
+    "development_laps": "10/10",
+    "development_sections": "16/16",
+    "invalid_projections": 0,
+    "median_lap_time_s": 135.06128263824866,
+    "fastest_lap_time_s": 133.61501592690936,
+    "paired_delta_vs_guarded_s": -8.699136836695118,
+    "paired_delta_vs_original_minimum_time_s": -7.595314211023535,
+    "pace_and_reliability_gates_passed": true,
+    "steering_stability_passed": false,
+    "steering_review_threshold_fraction": 0.1,
+    "min_reference_overlap_fraction": 0.9,
+    "steering_blockers": [
+      "Conventional comparison: 65+ m/s corners +28.34% steering RMS at 91.64% overlap.",
+      "Conventional comparison: 65+ m/s transitions +40.16% steering RMS at 94.46% overlap.",
+      "The guarded-reference 55-65 m/s straight match has 43.60% coverage and remains inconclusive."
+    ]
+  },
+  "independent": {
+    "protocol": "configs/training/spa_milestone10b_independent.toml",
+    "sha256": "a474d8ed19e5b9d964e75102fed3fba63e377c1dff4ca94a196a64b2f6a174bb",
+    "driven": false,
+    "reference": "conventional pace-280"
+  },
+  "fingerprints": {
+    "outputs/training/experiments/m10b-longitudinal/profiles/pace-280/plan.npz": "c14ba36afc7aedfd027587812d49aa0688f40b98f1f744f75864d4ce233a112e",
+    "outputs/training/experiments/m10b-longitudinal/profiles/pace-280/plan.manifest.json": "2995f6a60fea784a620d97f563eede2f22b3c2cd2b5e72cf2d210cd46f0401c0",
+    "outputs/training/experiments/m10b-longitudinal/profiles/pace-280/expert-settings.json": "a0b08367a838e0771618e27be8bf009ab07c22548522dbb3399530a5fc8cb406",
+    "configs/experiments/spa_milestone10b_longitudinal.toml": "f2f870c69ca7c8e9d2af366aef6b3f032dfd260318fbbc9ca957f4a73f83deb2",
+    "outputs/training/experiments/m10b-longitudinal/experiment-report.json": "f1f1197b5f4f162d6dab25884d28c9440263293637db8b402a36d166dee7cbb5",
+    "outputs/training/experiments/m10b-longitudinal/quality/driving-quality.json": "81486ad72430047aff54986151f5da2a6821b53550554a40b072d93d5274b976",
+    "outputs/training/experiments/m10b-longitudinal/longitudinal/longitudinal.json": "4cd19b4b5490e8dee730cc97168d2b7f9b452ad95540d958948bdd1ac0a0930c",
+    "outputs/training/experiments/m10b-longitudinal/pace-280-development/evaluation.json": "755fc943ee611889c350244b5424f4407b8efa376fb0fdcfcae8f513445ca788",
+    "configs/formula_vehicle_calibrated_spa.toml": "2a580f6f945172e5cf30ba0b9ce0321fbe24098acacb45ec51186c34ac9ec3ce",
+    "outputs/spa_simulation/spa_v1.npz": "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16",
+    "formularl/spa_controller.py": "43ce001024ade9389072a2b86329659c36cfa3e6e9b708d8130630e0c4db002e",
+    "formularl/spa_racing_plan.py": "f836a301d00cd0f51bf31b0b5684e5096538e42f34cb6d560dc7b68fdc1d7451",
+    "formularl/spa_track.py": "4a9618ae4a5fd37dc794ebe800cfb16a0a39d10fa1ab0bf7762e48c73b52a33a",
+    "formularl/driving_env.py": "c75ac9d6afedefaeca6e8f75a3d2d852b58ef0855e66906d08b8b04a22839b49",
+    "formularl/vehicle_dynamics.py": "be6bfa8c204e72742de36459878bd66f2a71bda335544130b8fb7a2ce4f86a4f",
+    "formularl/vehicle_forces.py": "b00fb3b051ccfef562864ca7b63e5a9d67678812155c8a605100e101f5ef026a",
+    "formularl/training_config.py": "06eb3b078c890673ee120d39f207f3d123b3cc5795f968d5992aacaad0deace2",
+    "formularl/training_eval.py": "6c9dc520741d06ce2900c295de1c6787ef5f15ffbce1f96f69aaa5ddeb944727",
+    "scripts/evaluate_agent.py": "5a2b6045e0f3775b253c9e3b8ecd2b42e290ca64a97e9ac7edd41b1203e54a0c"
+  }
+}

@@ -1,0 +1,84 @@
+# Fresh reserved starts, frozen before driving a candidate or comparator.
+# Sampling uses the uint32 LCG seed 10260413. Its draws and windows are documented in the report.
+protocol = "spa-milestone10b-independent-v1"
+time_limit_s = 300.0
+
+[[scenario]]
+name = "full-lap-octile-1"
+seed = 1026041301
+options = { start_station_m = 581.245753, speed_mps = 16.458371, lateral_offset_m = -0.028267, heading_error_rad = 0.025890 }
+
+[[scenario]]
+name = "full-lap-octile-2"
+seed = 1026041302
+options = { start_station_m = 1254.413650, speed_mps = 20.881619, lateral_offset_m = -0.242846, heading_error_rad = -0.007061 }
+
+[[scenario]]
+name = "full-lap-octile-3"
+seed = 1026041303
+options = { start_station_m = 2471.666103, speed_mps = 20.314754, lateral_offset_m = -0.211325, heading_error_rad = -0.005133 }
+
+[[scenario]]
+name = "full-lap-octile-4"
+seed = 1026041304
+options = { start_station_m = 2925.924565, speed_mps = 19.852735, lateral_offset_m = -0.602258, heading_error_rad = -0.034094 }
+
+[[scenario]]
+name = "full-lap-octile-5"
+seed = 1026041305
+options = { start_station_m = 3651.783621, speed_mps = 19.787326, lateral_offset_m = 0.289172, heading_error_rad = -0.024273 }
+
+[[scenario]]
+name = "full-lap-octile-6"
+seed = 1026041306
+options = { start_station_m = 4700.847102, speed_mps = 20.377121, lateral_offset_m = 0.164700, heading_error_rad = -0.001261 }
+
+[[scenario]]
+name = "full-lap-octile-7"
+seed = 1026041307
+options = { start_station_m = 5339.664783, speed_mps = 17.375370, lateral_offset_m = -0.027606, heading_error_rad = 0.016491 }
+
+[[scenario]]
+name = "full-lap-octile-8"
+seed = 1026041308
+options = { start_station_m = 6135.695648, speed_mps = 15.440630, lateral_offset_m = 0.183519, heading_error_rad = 0.034291 }
+
+[[scenario]]
+name = "full-lap-before-seam"
+seed = 1026041309
+options = { start_station_m = 6910.305904, speed_mps = 17.291414, lateral_offset_m = -0.557979, heading_error_rad = 0.033749 }
+
+[[scenario]]
+name = "full-lap-after-seam"
+seed = 1026041310
+options = { start_station_m = 40.199998, speed_mps = 15.807361, lateral_offset_m = 0.267360, heading_error_rad = -0.020585 }
+
+[[scenario]]
+name = "eau-rouge-compression"
+seed = 1026041311
+options = { start_station_m = 641.830041, speed_mps = 50.545881, lateral_offset_m = 0.161102, heading_error_rad = -0.021502, section_length_m = 735.0 }
+
+[[scenario]]
+name = "kemmel-approach"
+seed = 1026041312
+options = { start_station_m = 1451.675111, speed_mps = 47.895773, lateral_offset_m = -0.356090, heading_error_rad = 0.019599, section_length_m = 700.0 }
+
+[[scenario]]
+name = "les-combes-acquisition"
+seed = 1026041313
+options = { start_station_m = 2332.246543, speed_mps = 29.220167, lateral_offset_m = -0.155965, heading_error_rad = -0.019582, section_length_m = 810.0 }
+
+[[scenario]]
+name = "bruxelles-approach"
+seed = 1026041314
+options = { start_station_m = 3091.754480, speed_mps = 27.275071, lateral_offset_m = 0.120328, heading_error_rad = -0.012540, section_length_m = 680.0 }
+
+[[scenario]]
+name = "fast-sweep-entry"
+seed = 1026041315
+options = { start_station_m = 5804.639559, speed_mps = 57.642816, lateral_offset_m = 0.084461, heading_error_rad = -0.014926, section_length_m = 850.0 }
+
+[[scenario]]
+name = "chicane-through-seam"
+seed = 1026041316
+options = { start_station_m = 6319.102446, speed_mps = 57.341637, lateral_offset_m = -0.058980, heading_error_rad = -0.004793, section_length_m = 900.0 }

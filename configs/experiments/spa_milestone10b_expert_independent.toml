@@ -1,0 +1,40 @@
+# Reserved suite: run once after development is complete and steering quality has been reviewed.
+version = 1
+output_dir = "outputs/training/experiments/m10b-expert-independent-v1"
+
+[requires_completed_experiment]
+report = "outputs/training/experiments/m10b-expert-gate/experiment-report.json"
+recipe = "configs/experiments/spa_milestone10b_expert_gate.toml"
+
+[pins]
+"outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.npz" = "b85cca99d5027f320a90338afe9b45e9d7ef0e0727678a51eaef1da749e98f6a"
+"outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.manifest.json" = "e35625ab66b9800e5139697959fc4ebee615532b95050f5dbda3d9e56a52ba2c"
+"outputs/spa_simulation/spa_v1.npz" = "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16"
+"configs/formula_vehicle_calibrated_spa.toml" = "2a580f6f945172e5cf30ba0b9ce0321fbe24098acacb45ec51186c34ac9ec3ce"
+"configs/training/spa_milestone8_expert_280.json" = "c3ad33110b78f77223283e6110cb84bdb6a04ad238393dd67e7a0217fd3213a3"
+"configs/training/spa_milestone7_ppo_progress.toml" = "206044d25f301f37ce886defe48f3864aa367ffcd0f7706d98f616b2bf8fcadc"
+"configs/training/spa_milestone10b_independent.toml" = "a474d8ed19e5b9d964e75102fed3fba63e377c1dff4ca94a196a64b2f6a174bb"
+"formularl/spa_controller.py" = "43ce001024ade9389072a2b86329659c36cfa3e6e9b708d8130630e0c4db002e"
+
+[[step]]
+name = "conventional"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "configs/training/spa_milestone8_expert_280.json", scenarios = "configs/training/spa_milestone10b_independent.toml" }
+
+[[step]]
+name = "optimized"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "configs/training/spa_milestone8_expert_280.json", scenarios = "configs/training/spa_milestone10b_independent.toml", spa_plan = "outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.npz", spa_traction_reserve = true }
+gate = { laps = 10, sections = 6, max_invalid_projections = 0, max_median_lap_time_s = 143.0, reference = "{output}/conventional/evaluation.json", max_paired_delta_s = -0.5 }
+
+[[step]]
+name = "quality"
+kind = "driving_quality"
+paired_pace = true
+
+[step.options]
+vehicle_config = "configs/formula_vehicle_calibrated_spa.toml"
+evaluations = [
+    "{output}/conventional/evaluation.json",
+    "{output}/optimized/evaluation.json",
+]
