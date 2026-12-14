@@ -1,0 +1,38 @@
+# Acquisition regressions plus speed-profile approach and braking diagnostics.
+protocol = "spa-milestone10b-longitudinal-screen-v1"
+time_limit_s = 60.0
+
+[[scenario]]
+name = "les-combes-bruxelles"
+seed = 5174
+options = { start_station_m = 2340.0, section_length_m = 780.0, speed_mps = 28.0 }
+
+[[scenario]]
+name = "les-combes-upstream-right"
+seed = 10105174
+options = { start_station_m = 2330.0, section_length_m = 790.0, speed_mps = 28.5, lateral_offset_m = -0.45, heading_error_rad = 0.022 }
+
+[[scenario]]
+name = "les-combes-mid-entry-left"
+seed = 10105175
+options = { start_station_m = 2355.0, section_length_m = 765.0, speed_mps = 30.0, lateral_offset_m = 0.45, heading_error_rad = -0.025 }
+
+[[scenario]]
+name = "les-combes-downstream-right"
+seed = 10105176
+options = { start_station_m = 2366.0, section_length_m = 754.0, speed_mps = 26.5, lateral_offset_m = -0.35, heading_error_rad = 0.032 }
+
+[[scenario]]
+name = "chicane-approach-through-seam"
+seed = 914140016
+options = { start_station_m = 6307.406390, speed_mps = 59.548897, lateral_offset_m = 0.239065, heading_error_rad = 0.014707, section_length_m = 850.0 }
+
+[[scenario]]
+name = "kemmel-through-braking"
+seed = 836217
+options = { start_station_m = 1350.0, speed_mps = 26.0, lateral_offset_m = 0.45, section_length_m = 1120.0 }
+
+[[scenario]]
+name = "seam-to-la-source-braking"
+seed = 1026042001
+options = { start_station_m = 6900.0, speed_mps = 36.7, section_length_m = 420.0 }

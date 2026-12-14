@@ -1,0 +1,63 @@
+# Frozen minimum-time plan with the opt-in rear traction reserve.
+version = 1
+output_dir = "outputs/training/experiments/m10b-expert-gate"
+
+[pins]
+"formularl/spa_controller.py" = "43ce001024ade9389072a2b86329659c36cfa3e6e9b708d8130630e0c4db002e"
+"outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.npz" = "b85cca99d5027f320a90338afe9b45e9d7ef0e0727678a51eaef1da749e98f6a"
+"outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.manifest.json" = "e35625ab66b9800e5139697959fc4ebee615532b95050f5dbda3d9e56a52ba2c"
+"outputs/spa_simulation/spa_v1.npz" = "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16"
+"configs/formula_vehicle_calibrated_spa.toml" = "2a580f6f945172e5cf30ba0b9ce0321fbe24098acacb45ec51186c34ac9ec3ce"
+"configs/training/spa_milestone8_expert_280.json" = "c3ad33110b78f77223283e6110cb84bdb6a04ad238393dd67e7a0217fd3213a3"
+"configs/training/spa_milestone7_ppo_progress.toml" = "206044d25f301f37ce886defe48f3864aa367ffcd0f7706d98f616b2bf8fcadc"
+"configs/training/spa_milestone10b_acquisition_screen.toml" = "6ceb7933ead0cf14ba67e32ee227f43c77183ec07fe27a5678cfb8c40a9ae31d"
+"configs/training/spa_milestone10b_development.toml" = "85f50a37a17d19ffee7c68da8177432bb13898acf71c193675252d8ec8a6a1db"
+"outputs/training/experiments/m10b-racing-line/conventional/evaluation.json" = "26de27c18ffed5e2a6416bcd384af9d18ff16fceef5277ead32cde026ecdb670"
+"outputs/training/experiments/m10b-racing-line/conventional/track.csv" = "66481d91dc8a977de6ae5d1a180d259d3b188e2da2a0e9532ed16e0d80263b70"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_1171.csv" = "a4ae600f9ab6fc88c5330d299de58c94dc67c24797bcba7d6e6482dd2303ed96"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_2101.csv" = "1d39159cefd17f16aedde24e48d1147d82d47c0b85706915ff8830ec0102b867"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_2102.csv" = "d04d953e279ee42f77d2c09d6f67566d3c5951d0d06d5a97cc77da5f85aa954b"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_2103.csv" = "87adae6b2bdc7cb8171398e6c810624151890daff5931a1fd81da943aa9d9569"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_3101.csv" = "7ebbf35159db1c737bc53750f8fa43050c14aa43c00152d380ebece0a60e7849"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_3102.csv" = "326145d653034e566166d997237d07b2ea2b43a00af99e73047b0299bc5eb032"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_3103.csv" = "921fba241d9ca31ea62e28d82c69f8937677b881f0ae45634bd2a42306d75aa1"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_3104.csv" = "49cb552f42fae169cf22916cb839f791fb9a41d3bb749ce8504c1fac6f4995d3"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_3105.csv" = "eda9ec7f5f8dea5d111a7731ff3c3d97a7b714ba5077eba20abb9d95fc789ae6"
+"outputs/training/experiments/m10b-racing-line/conventional/seed_5171.csv" = "a1c292cf4f3e6858798b859da31348c4e19940ff602c1ce77f0603be003a6914"
+"outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json" = "936066a9d2bae702c353242f924a96fcad35fc88b1cf39a3dcc3f4e9a523c7c5"
+"outputs/training/experiments/m10b-racing-line/minimum-time/track.csv" = "66481d91dc8a977de6ae5d1a180d259d3b188e2da2a0e9532ed16e0d80263b70"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_1171.csv" = "5e65256ff409fde196d0376bbc8573578f758599b2dbb028a8a5f07dbfb11421"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_2101.csv" = "5ebd1c7fdca855ae5f6afd56ae83527fead12340ceba3179e1d3e197536f8213"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_2102.csv" = "8f27e633ff75b4ac2e6974ead7b39e49305519c8beb01561551daf43e1aaa89b"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_2103.csv" = "fab62a2f35dfe98892adcd5f97a00f9d68f1de3238e909b10d6b87fafa1f76a5"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_3101.csv" = "6cdae9668830ef20a312b579fcdd97414554888d678bbddb8a02dda97c33f9f6"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_3102.csv" = "56320387523a4f3f06ef933fa723836dd49f3ffc96cd94b1d8e1e89f008977bd"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_3103.csv" = "6c06ce20981cacf9eced85927cdba086c679dd852dcda0dc616677c92215e41e"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_3104.csv" = "eafd4fb93bb7468cd0bea5c07a77c5673ed646517fe172eb124c07c39d9ded27"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_3105.csv" = "060cbc568bfbc250a2c6834fa221947f13542ea140c5b7899311937b5ff02cd6"
+"outputs/training/experiments/m10b-racing-line/minimum-time/seed_5171.csv" = "b0cef178e7d3fcd8ba4ffbbb4effd96845c0f32678827c21167d9f2d890d6900"
+
+[[step]]
+name = "acquisition"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "configs/training/spa_milestone8_expert_280.json", scenarios = "configs/training/spa_milestone10b_acquisition_screen.toml", spa_plan = "outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.npz", spa_traction_reserve = true }
+gate = { laps = 0, sections = 5, max_invalid_projections = 0 }
+
+[[step]]
+name = "development"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "configs/training/spa_milestone8_expert_280.json", scenarios = "configs/training/spa_milestone10b_development.toml", spa_plan = "outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.npz", spa_traction_reserve = true }
+gate = { laps = 10, sections = 16, max_invalid_projections = 0, max_median_lap_time_s = 143.0, reference = "outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json", max_paired_delta_s = 1.0 }
+
+[[step]]
+name = "quality"
+kind = "driving_quality"
+paired_pace = true
+
+[step.options]
+vehicle_config = "configs/formula_vehicle_calibrated_spa.toml"
+evaluations = [
+    "outputs/training/experiments/m10b-racing-line/conventional/evaluation.json",
+    "outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json",
+    "{output}/development/evaluation.json",
+]

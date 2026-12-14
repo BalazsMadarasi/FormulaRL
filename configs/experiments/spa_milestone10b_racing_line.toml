@@ -1,0 +1,46 @@
+# Four conventional expert arms on exactly the same development resets.
+version = 1
+output_dir = "outputs/training/experiments/m10b-racing-line"
+
+[pins]
+"outputs/spa_simulation/spa_v1.npz" = "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16"
+"configs/formula_vehicle_calibrated_spa.toml" = "2a580f6f945172e5cf30ba0b9ce0321fbe24098acacb45ec51186c34ac9ec3ce"
+
+[[step]]
+name = "plans"
+kind = "spa_plan"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", expert_settings = "configs/training/spa_milestone8_expert_280.json", planner_settings = "configs/spa_milestone10b_planner.toml" }
+
+[[step]]
+name = "conventional"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "configs/training/spa_milestone8_expert_280.json", scenarios = "configs/training/spa_milestone10b_development.toml" }
+
+[[step]]
+name = "reference-profile"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "configs/training/spa_milestone8_expert_280.json", scenarios = "configs/training/spa_milestone10b_development.toml", spa_plan = "{output}/plans/reference/plan.npz" }
+
+[[step]]
+name = "minimum-curvature"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "configs/training/spa_milestone8_expert_280.json", scenarios = "configs/training/spa_milestone10b_development.toml", spa_plan = "{output}/plans/minimum-curvature/plan.npz" }
+
+[[step]]
+name = "minimum-time"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "configs/training/spa_milestone8_expert_280.json", scenarios = "configs/training/spa_milestone10b_development.toml", spa_plan = "{output}/plans/minimum-time/plan.npz" }
+
+[[step]]
+name = "quality"
+kind = "driving_quality"
+paired_pace = true
+
+[step.options]
+vehicle_config = "configs/formula_vehicle_calibrated_spa.toml"
+evaluations = [
+    "{output}/conventional/evaluation.json",
+    "{output}/reference-profile/evaluation.json",
+    "{output}/minimum-curvature/evaluation.json",
+    "{output}/minimum-time/evaluation.json",
+]

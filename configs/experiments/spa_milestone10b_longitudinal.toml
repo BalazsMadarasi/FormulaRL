@@ -1,0 +1,77 @@
+# A is the archived development-reliable guarded 280. B, C and D share the
+# frozen line, speed-local planner, longitudinal feedback and rear reserve.
+version = 1
+output_dir = "outputs/training/experiments/m10b-longitudinal"
+
+[pins]
+"outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.npz" = "b85cca99d5027f320a90338afe9b45e9d7ef0e0727678a51eaef1da749e98f6a"
+"outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.manifest.json" = "e35625ab66b9800e5139697959fc4ebee615532b95050f5dbda3d9e56a52ba2c"
+"outputs/training/experiments/m10b-expert-gate/development/evaluation.json" = "af79521ed245e47edc85b97bd53b4725c4296ca144665d731d1bd2f8cb657acc"
+"outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json" = "936066a9d2bae702c353242f924a96fcad35fc88b1cf39a3dcc3f4e9a523c7c5"
+"outputs/spa_simulation/spa_v1.npz" = "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16"
+"configs/formula_vehicle_calibrated_spa.toml" = "2a580f6f945172e5cf30ba0b9ce0321fbe24098acacb45ec51186c34ac9ec3ce"
+"formularl/spa_controller.py" = "43ce001024ade9389072a2b86329659c36cfa3e6e9b708d8130630e0c4db002e"
+"configs/training/spa_milestone8_expert_280.json" = "c3ad33110b78f77223283e6110cb84bdb6a04ad238393dd67e7a0217fd3213a3"
+
+[[step]]
+name = "profiles"
+kind = "spa_plan"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", expert_settings = "configs/training/spa_milestone8_expert_280.json", source_plan = "outputs/training/experiments/m10b-racing-line/plans/minimum-time/plan.npz", pace_ceilings_kmh = ["280", "300", "unpaced"] }
+
+[[step]]
+name = "pace-280-screen"
+kind = "evaluate"
+continue_on_reject = true
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "{output}/profiles/pace-280/expert-settings.json", scenarios = "configs/training/spa_milestone10b_longitudinal_screen.toml", spa_plan = "{output}/profiles/pace-280/plan.npz", spa_traction_reserve = true }
+gate = { laps = 0, sections = 7, max_invalid_projections = 0 }
+
+[[step]]
+name = "pace-300-screen"
+kind = "evaluate"
+continue_on_reject = true
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "{output}/profiles/pace-300/expert-settings.json", scenarios = "configs/training/spa_milestone10b_longitudinal_screen.toml", spa_plan = "{output}/profiles/pace-300/plan.npz", spa_traction_reserve = true }
+gate = { laps = 0, sections = 7, max_invalid_projections = 0 }
+
+[[step]]
+name = "unpaced-screen"
+kind = "evaluate"
+continue_on_reject = true
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "{output}/profiles/unpaced/expert-settings.json", scenarios = "configs/training/spa_milestone10b_longitudinal_screen.toml", spa_plan = "{output}/profiles/unpaced/plan.npz", spa_traction_reserve = true }
+gate = { laps = 0, sections = 7, max_invalid_projections = 0 }
+
+[[step]]
+name = "pace-280-development"
+kind = "evaluate"
+requires_passed = ["pace-280-screen"]
+continue_on_reject = true
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "{output}/profiles/pace-280/expert-settings.json", scenarios = "configs/training/spa_milestone10b_development.toml", spa_plan = "{output}/profiles/pace-280/plan.npz", spa_traction_reserve = true }
+gate = { laps = 10, sections = 16, max_invalid_projections = 0, max_median_lap_time_s = 143.0, reference = "outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json", max_paired_delta_s = 1.0 }
+
+[[step]]
+name = "pace-300-development"
+kind = "evaluate"
+requires_passed = ["pace-300-screen"]
+continue_on_reject = true
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "{output}/profiles/pace-300/expert-settings.json", scenarios = "configs/training/spa_milestone10b_development.toml", spa_plan = "{output}/profiles/pace-300/plan.npz", spa_traction_reserve = true }
+gate = { laps = 10, sections = 16, max_invalid_projections = 0, max_median_lap_time_s = 143.0, reference = "outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json", max_paired_delta_s = 1.0 }
+
+[[step]]
+name = "unpaced-development"
+kind = "evaluate"
+requires_passed = ["unpaced-screen"]
+continue_on_reject = true
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "{output}/profiles/unpaced/expert-settings.json", scenarios = "configs/training/spa_milestone10b_development.toml", spa_plan = "{output}/profiles/unpaced/plan.npz", spa_traction_reserve = true }
+gate = { laps = 10, sections = 16, max_invalid_projections = 0, max_median_lap_time_s = 143.0, reference = "outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json", max_paired_delta_s = 1.0 }
+
+[[step]]
+name = "longitudinal"
+kind = "spa_longitudinal"
+evaluation_steps = ["pace-280-development", "pace-300-development", "unpaced-development"]
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", evaluations = ["outputs/training/experiments/m10b-expert-gate/development/evaluation.json", "outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json"] }
+
+[[step]]
+name = "quality"
+kind = "driving_quality"
+paired_pace = true
+evaluation_steps = ["pace-280-development", "pace-300-development", "unpaced-development"]
+options = { vehicle_config = "configs/formula_vehicle_calibrated_spa.toml", evaluations = ["outputs/training/experiments/m10b-expert-gate/development/evaluation.json", "outputs/training/experiments/m10b-racing-line/minimum-time/evaluation.json"] }

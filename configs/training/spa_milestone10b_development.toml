@@ -1,0 +1,133 @@
+# Matched development matrix. Exact archived reset options are reused here.
+# The braking regression has a distinct replay seed because development already uses 3102.
+protocol = "spa-milestone10b-development-v1"
+time_limit_s = 300.0
+
+[[scenario]]
+name = "default"
+seed = 1171
+
+[[scenario]]
+name = "ppo-development-2101"
+seed = 2101
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "ppo-development-2102"
+seed = 2102
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "ppo-development-2103"
+seed = 2103
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "ppo-former-holdout-3101"
+seed = 3101
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "ppo-former-holdout-3102"
+seed = 3102
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "ppo-former-holdout-3103"
+seed = 3103
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "ppo-former-holdout-3104"
+seed = 3104
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "ppo-former-holdout-3105"
+seed = 3105
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "perturbed-default"
+seed = 5171
+options = { lateral_offset_m = 0.6, heading_error_rad = -0.025, speed_mps = 16.0 }
+
+[[scenario]]
+name = "la-source"
+seed = 5172
+options = { start_station_m = 12.0, section_length_m = 490.0 }
+
+[[scenario]]
+name = "eau-rouge-raidillon"
+seed = 5173
+options = { start_station_m = 872.0, section_length_m = 525.0 }
+
+[[scenario]]
+name = "les-combes-bruxelles"
+seed = 5174
+options = { start_station_m = 2340.0, section_length_m = 780.0, speed_mps = 28.0 }
+
+[[scenario]]
+name = "chicane-and-seam"
+seed = 5175
+options = { start_station_m = 6485.0, section_length_m = 560.0, speed_mps = 26.0 }
+
+[[scenario]]
+name = "archived-mid-sector"
+seed = 836213
+options = { start_station_m = 4186.163677885982, speed_mps = 13.553500504657778, lateral_offset_m = 0.3058956932938468, heading_error_rad = 0.02654504325844067, section_length_m = 230.0 }
+
+[[scenario]]
+name = "archived-la-source-exit"
+seed = 836214
+options = { start_station_m = 258.3470487144129, speed_mps = 13.638254145174908, lateral_offset_m = -0.6885458233277209, heading_error_rad = 0.003163992961997764, section_length_m = 205.0 }
+
+[[scenario]]
+name = "archived-fast-sector"
+seed = 836215
+options = { start_station_m = 5130.439094673528, speed_mps = 14.202028650675377, lateral_offset_m = 0.4213999738432832, heading_error_rad = 0.02874799337892371, section_length_m = 240.0 }
+
+[[scenario]]
+name = "archived-kemmel"
+seed = 836217
+options = { start_station_m = 1350.0, speed_mps = 26.0, lateral_offset_m = 0.45, section_length_m = 1120.0 }
+
+[[scenario]]
+name = "archived-chicane-approach"
+seed = 836218
+options = { start_station_m = 6360.0, speed_mps = 25.0, heading_error_rad = 0.028, section_length_m = 800.0 }
+
+[[scenario]]
+name = "la-source-exit-perturbed"
+seed = 89301
+options = { start_station_m = 260.0, speed_mps = 12.5, lateral_offset_m = -0.57, heading_error_rad = 0.013, section_length_m = 205.0 }
+
+[[scenario]]
+name = "kemmel-perturbed"
+seed = 89302
+options = { start_station_m = 1354.0, speed_mps = 25, lateral_offset_m = 0.39, heading_error_rad = -0.017, section_length_m = 285.0 }
+
+[[scenario]]
+name = "mid-sector-perturbed"
+seed = 89303
+options = { start_station_m = 4188.0, speed_mps = 12, lateral_offset_m = 0.36, heading_error_rad = 0.031, section_length_m = 230.0 }
+
+[[scenario]]
+name = "fast-sector-perturbed"
+seed = 89304
+options = { start_station_m = 5135.0, speed_mps = 13.2, lateral_offset_m = 0.46, heading_error_rad = 0.032, section_length_m = 240.0 }
+
+[[scenario]]
+name = "chicane-approach-perturbed"
+seed = 89305
+options = { start_station_m = 6358.0, speed_mps = 24, lateral_offset_m = 0.19, heading_error_rad = 0.031, section_length_m = 245.0 }
+
+[[scenario]]
+name = "braking-regression-3102"
+seed = 10103102
+options = { start_station_m = 5719.463835555992, speed_mps = 14.186843487529, lateral_offset_m = 0.3939414766237126, heading_error_rad = 0.001867930040431516, section_length_m = 1300.0 }
+
+[[scenario]]
+name = "chicane-approach-through-seam"
+seed = 914140016
+options = { start_station_m = 6307.406390, speed_mps = 59.548897, lateral_offset_m = 0.239065, heading_error_rad = 0.014707, section_length_m = 850.0 }
