@@ -1,0 +1,31 @@
+algorithm = "ppo"
+circuit = "spa"
+spa_plan_path = "outputs/training/experiments/m10b-braking/profile/unpaced/plan.npz"
+vehicle_profile = "calibrated"
+timesteps = 262144
+seed = 1171
+evaluation_seeds = [2101, 2102, 2103]
+device = "cpu"
+n_envs = 4
+vec_env = "subproc"
+network_arch = [64, 64]
+learning_rate = 0.000002
+gamma = 0.999
+eval_every = 65536
+checkpoint_every = 65536
+time_limit_s = 300.0
+section_length_m = 2500.0
+randomize_start_station = true
+normalize_observations = true
+reward_mode = "progress-v1"
+output_dir = "outputs/training/milestone11b/ppo-plan-low-lr-2m"
+
+[ppo]
+n_steps = 512
+batch_size = 256
+n_epochs = 2
+gae_lambda = 0.98
+clip_range = 0.08
+policy_std = 0.012
+
+
