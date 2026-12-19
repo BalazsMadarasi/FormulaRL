@@ -1,8 +1,11 @@
+import { bridges } from './fixtures';
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { ReplayFrame } from './replay';
 
-export type CameraMode = 'orbit' | 'flight' | 'chase' | 'cockpit';
+export type CameraMode = 'orbit' | 'flight' | 'chase' | 'cockpit' | 'tcam' | 'nose' | 'wing'
+  | 'rear' | 'wheel' | 'helmet' | 'trackside' | 'broadcast' | 'cinematic' | 'helicopter'
+  | 'drone' | 'rail' | 'top' | 'technical' | 'onboard' | 'showcase' | 'intro';
 
 const worldUp = new T.Vector3(0, 1, 0);
 
@@ -12,6 +15,10 @@ export class ViewerCameras {
   mode: CameraMode = 'orbit';
   flightSpeed = 35;
   chaseDistance = 11;
+  intro = 0;
+  shot = 0;
+  settings = { motion:true, eye:0, fov:54, pitch:0, horizon:0, look:0, corner:0, acceleration:0,
+    vibration:0, speedFov:0, damping:9 };
   private readonly keys = new Set<string>();
   private readonly overview: T.Vector3;
   private readonly center: T.Vector3;
@@ -31,6 +38,7 @@ export class ViewerCameras {
   constructor(
     readonly canvas: HTMLCanvasElement,
     bounds: T.Box3,
+    readonly path: T.Vector3[],
     private readonly pickable: () => T.Object3D[],
     private readonly onLockChange: () => void,
     private readonly onLockError: (message: string) => void,
@@ -146,7 +154,143 @@ export class ViewerCameras {
     this.camera.position.addScaledVector(this.motion.normalize(), delta * this.flightSpeed * boost);
   }
 
-  update(delta: number, frame: ReplayFrame | null) {
+  private nearestRow(p:T.Vector3) {
+    let best = Infinity, row = 0;
+    for (let i=0;i<this.path.length;i++) {
+      const d = p.distanceToSquared(this.path[i]);
+      if (d<best) { best=d; row=i; }
+    }
+    return row;
+  }
+
+  private pathPoint(row:number, out:T.Vector3) {
+    const n=this.path.length;
+    const index=(Math.floor(row)+n)%n;
+    return out.copy(this.path[index]).lerp(this.path[(index+1)%n],row-Math.floor(row));
+  }
+
+  private station(row:number, side:number, height:number) {
+    this.pathPoint(row+2,this.forward);
+    this.forward.sub(this.pathPoint(row-2,this.right)).normalize();
+    this.right.crossVectors(this.forward,worldUp).normalize();
+    this.pathPoint(row,this.eye).addScaledVector(this.right,side).addScaledVector(worldUp,height);
+  }
+
+  private director(frame:ReplayFrame, time:number) {
+    const mode = this.mode, s = this.settings;
+    // Fixed car mounts have no dependency on the layout or the replay clock.
+    const n = this.path.length;
+    const row = ['trackside','broadcast','cinematic','rail','onboard'].includes(mode)
+      ? this.nearestRow(frame.position) : 0;
+    const tangent = this.right.subVectors(this.path[(row+1)%n],this.path[(row+n-1)%n]);
+    const fraction = this.eye.subVectors(frame.position,this.path[row]).dot(tangent)*2 /
+      Math.max(.001,tangent.lengthSq());
+    const station = (row+T.MathUtils.clamp(fraction,-.5,.5)+n)%n;
+    const shot = Math.floor(station*32/n);
+    this.shot = shot;
+    if (mode==='intro') {
+      const t = this.intro;
+      if (t<5) {
+        this.eye.copy(this.center).add(new T.Vector3(-640+t*84,420-t*44,-880+t*91));
+        this.aim.copy(this.path[Math.floor(n*.068)]);
+      } else if (t<10) {
+        const r = n*(.018+(t-5)*.006);
+        this.station(r,1,6.8-(t-5)*.7);
+        this.pathPoint(r+32,this.aim);
+      } else if (t<15) {
+        this.eye.copy(frame.position).add(new T.Vector3(5*Math.cos(t),1.25,5*Math.sin(t)));
+        this.aim.addScaledVector(worldUp,.57);
+      } else {
+        this.station(Math.floor(n*.164),-6,32-(t-15)*4);
+        this.pathPoint(n*(.18+(t-15)*.003),this.aim);
+      }
+      this.up.copy(worldUp);
+      return 46;
+    }
+    let view: CameraMode = mode;
+    if (mode==='broadcast' || mode==='cinematic') {
+      const cuts: CameraMode[] = mode==='broadcast'
+        ? ['trackside','trackside','tcam','helicopter','trackside','rail','trackside','chase']
+        : ['drone','rail','trackside','nose','helicopter','trackside','wheel','chase'];
+      view = cuts[shot%cuts.length];
+    }
+    this.eye.copy(frame.position);
+    this.aim.copy(frame.position);
+    const speed = frame.values.speed ?? 0;
+    const technical = mode==='technical' || !s.motion;
+    const pitch = technical ? 0 : s.pitch/100;
+    const fov = s.fov + (technical ? 0 : speed*s.speedFov/1000);
+    if (view==='trackside' || view==='rail') {
+      const anchor = Math.round(n*(shot+.63)/32);
+      const crossing = n===4782 && bridges.find(r => Math.abs(r-anchor)<95);
+      const side = shot%2===0 ? -1 : 1;
+      const rail = view==='rail';
+      const offset = rail ? (station-anchor)*.68 : 0;
+      this.station(anchor+offset,side*(rail ? 8.6 : 9.1),shot===0 ? 3.9 : crossing ? 4.5 : rail ? 6.4 : 8+shot%4*1.6);
+      // Lift over convex crests between the camera and its subject.
+      for (let i=1;i<8;i++) {
+        const t=i/8;
+        const h=this.pathPoint(T.MathUtils.lerp(station,anchor+offset,t),this.right).y;
+        this.eye.y=Math.max(this.eye.y,frame.position.y+(h-frame.position.y+.55)/t);
+      }
+      if (crossing && Math.abs(row-crossing)<12) {
+        this.eye.copy(frame.position).addScaledVector(this.forward,-8).addScaledVector(this.up,3.2);
+        this.aim.addScaledVector(this.up,.8);
+        return 48;
+      }
+      this.up.copy(worldUp);
+      const range = this.eye.distanceTo(frame.position);
+      this.aim.addScaledVector(worldUp,.68).addScaledVector(this.forward,Math.min(3,range*.018));
+      return T.MathUtils.clamp(1260/(range+10),12,55);
+    }
+    if (view==='top' || view==='technical') {
+      this.eye.y+=view==='top'?95:25;
+      this.up.set(0,0,-1);
+      return 42;
+    }
+    if ((mode==='broadcast'||mode==='cinematic') && n===4782 &&
+        (view==='helicopter'||view==='drone') && bridges.some(r=>Math.abs(row-r)<17)) view='tcam';
+    if (view==='helicopter' || view==='drone' || view==='showcase') {
+      const orbit = view==='showcase';
+      const high = view==='helicopter';
+      const distance = orbit ? 6.6 : high ? 83 : 25;
+      const angle = orbit ? time*.43 : high ? .59 : Math.sin(time*.49)*.53;
+      this.right.crossVectors(this.forward,worldUp).normalize();
+      this.eye.addScaledVector(this.forward,-Math.cos(angle)*distance)
+        .addScaledVector(this.right,Math.sin(angle)*distance);
+      this.eye.y = frame.position.y+(orbit ? 1.65 : high ? 78 : 12);
+      this.aim.y+=.62;
+      this.up.copy(worldUp);
+      return orbit ? 41 : high ? 31 : 48;
+    }
+    if (view==='onboard') view = (['tcam','helmet','nose','rear'] as const)[Math.floor(shot/2)%4];
+    this.right.crossVectors(this.forward,this.up).normalize();
+    if (view==='chase') {
+      this.eye.addScaledVector(this.forward,-this.chaseDistance)
+        .addScaledVector(this.up,1.8+this.chaseDistance*.24);
+      this.aim.addScaledVector(this.forward,6+s.look).addScaledVector(this.up,.7+pitch);
+    } else {
+      const mounts = {
+        cockpit:[0,.97,.02], helmet:[0,.94,.085], tcam:[0,1.38,-.38],
+        nose:[0,.54,1.95], wing:[-.63,.33,2.4], rear:[0,1.19,-2.14], wheel:[.96,.68,.85],
+      };
+      const [x,y,z] = mounts[view as keyof typeof mounts] ?? mounts.cockpit;
+      this.eye.addScaledVector(this.right,x).addScaledVector(this.up,y+s.eye/100)
+        .addScaledVector(this.forward,z);
+      this.aim.copy(this.eye).addScaledVector(this.forward,view==='rear'?-30:30)
+        .addScaledVector(this.up,pitch*3+(view==='tcam'?-3.2:view==='wheel'?-4.1:0));
+    }
+    if (!technical) {
+      this.up.lerp(worldUp,s.horizon/100).normalize();
+      this.aim.addScaledVector(this.right,(frame.values.steering??0)*s.corner*.02);
+      this.eye.addScaledVector(this.up,Math.sin(time*71)*speed*s.vibration*.000002);
+      this.aim.y+=((frame.values.throttle??0)-(frame.values.brake??0))*s.acceleration*.003;
+    }
+    return fov;
+  }
+
+  update(delta: number, frame: ReplayFrame | null, time=0) {
+    let fov=54;
     let near = 0.065;
     if (this.mode === 'orbit') {
       if (this.focus) {
@@ -162,24 +306,16 @@ export class ViewerCameras {
     } else if (frame) {
       this.forward.set(0, 0, -1).applyQuaternion(frame.rotation);
       this.up.copy(worldUp).applyQuaternion(frame.rotation);
-      this.eye.copy(frame.position);
-      this.aim.copy(frame.position);
-      if (this.mode === 'chase') {
-        this.eye.addScaledVector(this.forward, -this.chaseDistance)
-          .addScaledVector(this.up, 1.8 + this.chaseDistance * 0.24);
-        this.aim.addScaledVector(this.forward, 6).addScaledVector(this.up, 0.7);
-      } else {
-        this.eye.addScaledVector(this.forward, 0.02).addScaledVector(this.up, 0.97);
-        this.aim.copy(this.eye).addScaledVector(this.forward, 30);
-      }
+      fov = this.director(frame,time);
       this.look.lookAt(this.eye, this.aim, this.up);
       this.rotation.setFromRotationMatrix(this.look);
-      const weight = this.mode === 'cockpit' || this.snap ? 1 : 1 - Math.exp(-delta * 9);
+      const weight = this.mode !== 'chase' || this.snap || !this.settings.motion ? 1 : 1 - Math.exp(-delta * this.settings.damping);
       this.camera.position.lerp(this.eye, weight);
       this.camera.quaternion.slerp(this.rotation, weight);
       this.snap = false;
     }
-    if (Math.abs(near - this.camera.near) > this.camera.near * 0.04) {
+    if (this.camera.fov !== fov || Math.abs(near - this.camera.near) > this.camera.near * 0.04) {
+      this.camera.fov = fov;
       this.camera.near = near;
       this.camera.updateProjectionMatrix();
     }

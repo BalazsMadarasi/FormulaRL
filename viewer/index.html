@@ -25,6 +25,7 @@
     <main>
       <section id="viewport" aria-label="Interactive 3D circuit">
         <canvas id="scene" aria-label="3D Spa-Francorchamps circuit"></canvas>
+        <div id="broadcast-card" hidden></div>
         <div class="track-title">
           <div class="location"><span class="flag" aria-hidden="true"></span> BELGIUM <span class="sep">/</span> CIRCUIT VIEWER</div>
           <h1>Spa-Francorchamps</h1>
@@ -36,6 +37,7 @@
             <div class="layer-list">
               <label><input id="terrain" type="checkbox" checked> Historical DTM</label>
               <label><input id="banked" type="checkbox"> Historical bank sensitivity</label>
+              <label><input id="inspect" type="checkbox"> Inspect original terrain</label>
               <hr>
               <label><input id="provenance" type="checkbox" checked> Scientific overlays</label>
               <label><input id="paint" type="checkbox"><i class="swatch paint"></i> Measured paint sections</label>
@@ -53,15 +55,90 @@
               <label for="quality">Quality preset
                 <select id="quality">
                   <option value="low">Low</option>
-                  <option value="medium" selected>Medium</option>
-                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="high" selected>High</option>
+                  <option value="ultra">Ultra</option>
                 </select>
               </label>
               <hr>
               <label><input id="imagery" type="checkbox" checked> Aerial imagery</label>
               <label><input id="vegetation" type="checkbox" checked> LiDAR-informed vegetation</label>
               <label><input id="trackside" type="checkbox" checked> Illustrative trackside scenery</label>
-              <label><input id="shadows" type="checkbox" checked> Vehicle shadows</label>
+              <label for="population">Circuit activity
+                <select id="population">
+                  <option value="empty">Empty</option>
+                  <option value="testing" selected>Testing</option>
+                  <option value="race">Race weekend</option>
+                </select>
+              </label>
+              <label><input id="shadows" type="checkbox" checked> Dynamic shadows</label>
+              <label>Light
+                <select id="weather">
+                  <option value="day">Ardennes Daylight</option>
+                  <option value="cloud" selected>Partly Cloudy</option>
+                  <option value="grey">Overcast</option>
+                  <option value="gold">Golden Hour</option>
+                </select>
+              </label>
+              <details id="tuning"><summary>Fine tuning</summary></details>
+              <hr>
+              <button id="benchmark">Test performance</button>
+              <button id="reset-graphics">Reset</button>
+              <p id="results" role="status"></p>
+              <button id="recommend" hidden></button>
+            </div>
+          </details>
+          <details class="popover studio">
+            <summary>Studio</summary>
+            <div class="layer-list">
+              <label>Camera
+                <select id="angle">
+                  <optgroup label="Direction">
+                    <option value="broadcast">Broadcast</option><option value="cinematic">Cinematic</option>
+                    <option value="onboard">Onboard</option><option value="technical">Technical</option>
+                    <option value="showcase">Showcase</option>
+                  </optgroup>
+                  <optgroup label="Circuit">
+                    <option value="orbit" selected>Orbit</option><option value="flight">Free flight</option>
+                    <option value="trackside">Trackside</option><option value="helicopter">Helicopter</option>
+                    <option value="drone">Drone</option><option value="rail">Rail</option>
+                    <option value="top">Top-down</option>
+                  </optgroup>
+                  <optgroup label="Car">
+                    <option value="chase">Chase</option><option value="cockpit">Cockpit</option>
+                    <option value="tcam">T-Cam</option><option value="nose">Nose</option>
+                    <option value="wing">Front wing</option><option value="rear">Rear wing</option>
+                    <option value="wheel">Wheel</option><option value="helmet">Helmet</option>
+                  </optgroup>
+                </select>
+              </label>
+              <label>Chase
+                <select id="gap"><option value="6">Close</option><option value="11" selected>Normal</option><option value="20">Far</option></select>
+              </label>
+              <label><input id="lower-third" type="checkbox"> Broadcast overlay</label>
+              <button id="present">Fullscreen · F</button> <button id="intro">Intro · 20 s</button>
+              <details id="rig"><summary>Camera tuning</summary>
+                <label><input type="checkbox" id="motion" checked> Motion effects</label>
+              </details>
+              <details id="design"><summary>Car &amp; cockpit</summary>
+                <label>Livery<select id="livery"><option>Signature</option><option>Arctic</option><option>Stealth</option><option>Velocity</option><option>Heritage</option></select></label>
+                <label>Primary<input type="color" id="primary" value="#b7df29"></label>
+                <label>Secondary<input type="color" id="secondary" value="#353e44"></label>
+                <label>Accent<input type="color" id="accent" value="#ff6635"></label>
+                <label>Race number<input type="number" id="number" min="0" max="99" value="12"></label>
+                <label><input type="checkbox" id="halo" checked> Halo</label>
+                <label><input type="checkbox" id="padding" checked> Seat padding</label>
+                <label><input type="checkbox" id="steering-wheel" checked> Steering wheel</label>
+              </details>
+              <details id="export"><summary>Capture</summary>
+                <label>Resolution<select id="resolution"><option value="1080">1080p</option><option value="1440">1440p</option><option value="2160">4K · still</option></select></label>
+                <label>Aspect<select id="aspect"><option value="1.7777777777777777">16:9</option><option value="2.3333333333333335">21:9</option><option value="1">Square</option><option value="0.5625">9:16</option></select></label>
+                <label>Frame rate<select id="fps"><option>30</option><option>60</option></select></label>
+                <label>Length<select id="length"><option value="5">5 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="0">To replay end</option></select></label>
+                <button id="png">PNG</button> <button id="live">Record</button> <button id="offline">Offline WebM</button>
+                <p>Uses current camera and overlay. Video up to 1440p. Esc stops.</p>
+              </details>
+              <p id="capture-status" role="status"></p>
             </div>
           </details>
           <details class="popover controls-help">
@@ -70,7 +147,7 @@
               <p><b>Orbit</b> Drag to rotate, right-drag to pan, scroll to zoom, double-click to focus.</p>
               <p><b>Free flight</b> Click to capture mouse. WASD moves, Q descends, E climbs, Shift boosts. Esc releases.</p>
               <p><b>Replay</b> Space plays or pauses. [ and ] step one sample.</p>
-              <p><b>Shortcuts</b> 1–4 cameras, R overview, H HUD.</p>
+              <p><b>Shortcuts</b> 1–4 cameras, R overview, H HUD, F fullscreen, Esc exit or skip.</p>
             </div>
           </details>
         </div>

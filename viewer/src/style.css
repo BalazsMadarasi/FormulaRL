@@ -63,7 +63,7 @@ h1 { margin: 6px 0; font-size: clamp(29px, 4vw, 56px); letter-spacing: -0.065em;
 .popover summary { display: flex; align-items: center; gap: 8px; background: #171f1cf2; border-color: #9baf9c5e; }
 .popover summary::-webkit-details-marker { display: none; }
 .popover summary::after { content: "+"; color: var(--muted); }
-.popover[open] summary::after { content: "−"; }
+.popover[open] > summary::after, .studio details[open] > summary::after { content: "−"; }
 .layer-list, .help-list {
   position: absolute; top: 42px; right: 0; padding: 12px 14px; border-radius: 8px; width: max-content;
   max-width: min(292px, 85vw); background: #151c18fa; border: 1px solid #4f5b50; box-shadow: 0 9px 30px #18201970;
@@ -173,4 +173,24 @@ progress::-moz-progress-bar { background: var(--accent); }
   .map-panel { grid-column: 1 / -1; }
   .transport { grid-template-columns: 1fr auto; position: sticky; bottom: 0; }
   .transport-body { grid-row: 2; grid-column: 1 / -1; }
+}
+
+.studio .layer-list, .graphics .layer-list { width: min(292px, 85vw); max-height: calc(100dvh - 106px); overflow: auto; }
+.studio .layer-list summary, #tuning summary { padding: 6px 0; background: none; border: 0; }
+#rig input[type=range], #tuning input { width: 111px; margin-left: auto; }
+#rig output, #tuning output { width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
+.studio button, .graphics button { font-size: 12px; padding: 5px 8px; }
+#results { line-height: 1.5; }
+
+.studio select, .studio input:not([type=checkbox]) { margin-left: auto; min-height: 26px; padding: 2px 6px; }
+.studio .layer-list > details { margin-top: 6px; border-top: 1px solid var(--line); }
+.studio input[type=number] { width: 58px; }
+#broadcast-card { position: absolute; bottom: 60px; left: 3%; padding: 10px 16px; border-left: 4px solid var(--accent);
+  background: #101413e8; font: 600 14px ui-monospace, monospace; pointer-events: none; }
+body.present #viewport { position: fixed; inset: 0; height: 100dvh; z-index: 20; cursor: none; }
+body.present #viewport > :not(#scene, #broadcast-card) { display:none; }
+body.present { overflow:hidden; }
+@media (max-width:730px) {
+  .scene-tools .layer-list { position:fixed; right:10px; top:160px; max-height:60dvh; }
+  .scene-tools summary { padding:5px 7px; font-size:11px; }
 }

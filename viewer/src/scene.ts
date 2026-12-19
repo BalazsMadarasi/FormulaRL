@@ -1,12 +1,18 @@
 import * as T from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { vehicle } from './vehicle';
+import { canopyMask, outerTerrain, vergesideGrass, woodland } from './landscape';
 import type { Replay, ReplayFrame } from './replay';
 import {
   asphaltTexture, buildings, forest, horizon, terrainMaterials,
   type Imagery, type Structure, type Vegetation,
 } from './scenery';
 
+import { matchesSpa, runoffWeights, spaKerbs } from './spa';
+import { circuitPosts, fixtures, tracksideMaterials } from './fixtures';
+import { gradeApron, gridNumbers, gridPaint, hairpinBarrier, paddock, pitCoordinates, pitPavement, pitStraight } from './pit';
+
 interface Kerb {
+  width?: number;
   first: number;
   last: number;
   side: 'left' | 'right';
@@ -64,11 +70,16 @@ function roadGeometry(data: Float32Array, rows: number): T.BufferGeometry {
   geometry.setAttribute('position', new T.InterleavedBufferAttribute(shared, 3, 0));
   geometry.setAttribute('normal', new T.InterleavedBufferAttribute(shared, 3, 3));
   const uv = new Float32Array(rows * lanes * 2);
+  const wear = new Float32Array(rows * lanes);
   for (let i = 0; i < rows * lanes; i++) {
     uv[i * 2] = data[i * 6] / 5;
     uv[i * 2 + 1] = data[i * 6 + 2] / 5;
+    const x = data[i * 6], z = data[i * 6 + 2];
+    const patch = Math.sin(x * 0.19 + z * 0.07) * Math.sin(z * 0.31 - x * 0.11);
+    wear[i] = [1.12, 1.09, 1.06, 0.94, 1.06, 1.09, 1.12][i % lanes] + 0.05 * patch;
   }
   geometry.setAttribute('uv', new T.BufferAttribute(uv, 2));
+  geometry.setAttribute('wear', new T.BufferAttribute(wear, 1));
   geometry.setIndex(stripIndices(rows, lanes, [0, 1, 2, 3, 4, 5]));
   return geometry;
 }
@@ -103,38 +114,49 @@ function roadPaint(data: Float32Array, rows: number): T.Mesh {
 function kerbs(data: Float32Array, ranges: Kerb[]) {
   const position: number[] = [];
   const colors: number[] = [];
-  const red = new T.Color('#b62d23');
-  const yellow = new T.Color('#e3ab27');
-  const inner = new T.Vector3(), outer = new T.Vector3(), normal = new T.Vector3();
-  const direction = new T.Vector3();
-  function crossSection(row: number, column: number) {
-    const index = (row * lanes + column) * 6;
-    inner.fromArray(data, index);
-    normal.fromArray(data, index + 3);
-    const adjacent = column === 0 ? 1 : lanes - 2;
-    direction.copy(inner).sub(outer.fromArray(data, (row * lanes + adjacent) * 6)).normalize();
-    inner.addScaledVector(normal, 0.024);
-    outer.copy(inner).addScaledVector(direction, 0.58);
-    return [inner.clone(), outer.clone(), outer.clone().addScaledVector(normal, -0.22)];
+  const red = new T.Color('#b83c30'), yellow = new T.Color('#e3b844');
+  const edge = new T.Vector3(), outward = new T.Vector3();
+  // Same crossfall and first metre as verges(). Extend the feet below it.
+  function crossSection(row: number, column: number, width: number, taper: number) {
+    edge.fromArray(data, (row * lanes + column) * 6);
+    outward.fromArray(data, (row * lanes + centerLane) * 6).sub(edge).normalize().negate();
+    return [[0, -0.035], [0, 0.009], [0.12, 0.035], [0.84, 0.059], [1, 0.012], [1, -0.045]]
+      .map(([x, y]) => {
+        const point = edge.clone().addScaledVector(outward, width * x * (0.65 + 0.35 * taper));
+        point.y += y > 0 ? 0.006 + (y - 0.006) * taper : y;
+        return point;
+      });
   }
-  for (const { first, last, side } of ranges) {
+  function cap(section: T.Vector3[], color: T.Color) {
+    for (let i = 1; i < section.length - 1; i++) {
+      for (const point of [section[0], section[i], section[i + 1]]) {
+        position.push(point.x, point.y, point.z);
+        colors.push(color.r, color.g, color.b);
+      }
+    }
+  }
+  for (const { first, last, side, width = 0.58 } of ranges) {
     const column = side === 'left' ? 0 : lanes - 1;
-    let before = crossSection(first, column);
+    let before = crossSection(first, column, width, 0);
+    cap(before, yellow);
     let run = 0;
+    const bandLength = 2.15;
     for (let row = first; row < last; row++) {
-      const after = crossSection(row + 1, column);
+      const taper = T.MathUtils.smoothstep(Math.min(row + 1 - first, last - row - 1), 0, 3);
+      const after = crossSection(row + 1, column, width, taper);
       const span = before[0].distanceTo(after[0]);
       let offset = 0;
       while (offset < span - 0.0001) {
-        const band = Math.floor((run + offset + 1e-6) / 2.4);
-        const end = Math.min(span, (band + 1) * 2.4 - run);
+        const band = Math.floor((run + offset + 1e-6) / bandLength);
+        const end = Math.min(span, (band + 1) * bandLength - run);
         const color = band % 2 ? red : yellow;
         const a = before.map((point, i) => point.clone().lerp(after[i], offset / span));
         const b = before.map((point, i) => point.clone().lerp(after[i], end / span));
-        for (const index of [0, 1]) {
+        for (let index = 0; index < a.length - 1; index++) {
+          const wear = 0.94 + 0.045 * Math.sin(band * 8.73 + first) - (index === 1 ? 0.13 : 0);
           for (const point of [a[index], a[index + 1], b[index], a[index + 1], b[index + 1], b[index]]) {
             position.push(point.x, point.y, point.z);
-            colors.push(color.r, color.g, color.b);
+            colors.push(color.r * wear, color.g * wear, color.b * wear);
           }
         }
         offset = end;
@@ -142,12 +164,15 @@ function kerbs(data: Float32Array, ranges: Kerb[]) {
       run += span;
       before = after;
     }
+    cap(before, Math.floor((run - 1e-6) / bandLength) % 2 ? red : yellow);
   }
   const geometry = new T.BufferGeometry();
   geometry.setAttribute('position', new T.Float32BufferAttribute(position, 3));
   geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
-  return new T.Mesh(geometry, new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide }));
+  const mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide }));
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
 function evidenceLines(data: Float32Array, codes: Uint8Array, category: string): T.LineSegments {
@@ -196,16 +221,234 @@ function roadGroup(data: Float32Array, rows: number, codes: Uint8Array, elevatio
   );
   group.add(surface, roadPaint(data, rows), ...layers.values());
   if (curbMeshes) group.add(curbMeshes);
-  return { group, surface, layers, asphalt, height, kerbs: curbMeshes };
+  return { data, group, surface, layers, asphalt, height, kerbs: curbMeshes };
 }
 
-function terrainGroup(buffer: ArrayBuffer | null, manifest: Manifest, photo: T.Texture | null) {
+// Index the actual exported faces once. Tile borders and missing cells make
+// sampling by grid offset unreliable. This index is discarded after loading.
+function terrainSampler(buffer: ArrayBuffer, tiles: Manifest['terrain']['tiles']) {
+  const values = new Float32Array(buffer);
+  const cells = new Map<number, number[]>();
+  const cell = (x: number) => Math.floor(x / 10);
+  const key = (x: number, z: number) => x * 65536 + z;
+  for (const tile of tiles) {
+    const base = tile.offset / 4;
+    const faces = new Uint32Array(buffer, tile.offset + tile.vertices * 24, tile.indices);
+    for (let i = 0; i < faces.length; i += 3) {
+      const a = base + faces[i] * 6, b = base + faces[i + 1] * 6, c = base + faces[i + 2] * 6;
+      const x0 = cell(Math.min(values[a], values[b], values[c]));
+      const x1 = cell(Math.max(values[a], values[b], values[c]));
+      const z0 = cell(Math.min(values[a + 2], values[b + 2], values[c + 2]));
+      const z1 = cell(Math.max(values[a + 2], values[b + 2], values[c + 2]));
+      for (let x = x0; x <= x1; x++) {
+        for (let z = z0; z <= z1; z++) {
+          const id = key(x, z);
+          let bucket = cells.get(id);
+          if (!bucket) cells.set(id, bucket = []);
+          bucket.push(a, b, c);
+        }
+      }
+    }
+  }
+  return (x: number, z: number) => {
+    const faces = cells.get(key(cell(x), cell(z)));
+    if (!faces) return;
+    for (let i = 0; i < faces.length; i += 3) {
+      const a = faces[i], b = faces[i + 1], c = faces[i + 2];
+      const dx = x - values[a], dz = z - values[a + 2];
+      const bx = values[b] - values[a], bz = values[b + 2] - values[a + 2];
+      const cx = values[c] - values[a], cz = values[c + 2] - values[a + 2];
+      const det = bx * cz - bz * cx;
+      const u = (dx * cz - dz * cx) / det, v = (dz * bx - dx * bz) / det;
+      if (u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001) {
+        return values[a + 1] * (1 - u - v) + values[b + 1] * u + values[c + 1] * v;
+      }
+    }
+  };
+}
+
+const vergeWidths = [0, 1, 2, 4, 6, 8, 10];
+
+// Anchor to the rendered six-metre verge line in each banking mode.
+function guardrails(verge: T.BufferGeometry, rows: number, trees: Float32Array | null, structures: Structure[],
+                    road: Float32Array, materials?: ReturnType<typeof tracksideMaterials>) {
+  const details = materials && fixtures(materials);
+  details?.boards(road, verge, rows, vergeWidths.length, vergeWidths.indexOf(4));
+  const pos = verge.getAttribute('position');
+  const stands = structures.filter(s => s.kind === 'grandstand').flatMap(s => s.sections);
+  const positions: number[] = [], colors: number[] = [];
+  const steel = new T.Color('#a2acaf'), post = new T.Color('#505956');
+  const profile = [[0, 0.19], [0.09, 0.28], [0.02, 0.39], [0.09, 0.48],
+    [0.02, 0.59], [0.09, 0.69], [0, 0.79], [-0.06, 0.79]];
+  const stride = vergeWidths.length, offset = vergeWidths.indexOf(6);
+  function quad(a: T.Vector3, b: T.Vector3, c: T.Vector3, d: T.Vector3, tint: T.Color) {
+    for (const p of [a, b, c, b, d, c]) {
+      positions.push(p.x, p.y, p.z);
+      colors.push(tint.r, tint.g, tint.b);
+    }
+  }
+  for (const side of [0, 1]) {
+    const run: T.Vector3[] = [];
+    let spectator = false;
+    function flush() {
+      if (run.length >= 12) {
+        if (spectator || run.length >= 38) details?.fence(run);
+        if (run.length >= 24 && !spectator) details?.cushion(run, side);
+        let previous: T.Vector3[] | undefined;
+        for (const [i, p] of run.entries()) {
+          const along = run[Math.min(i + 1, run.length - 1)].clone().sub(run[Math.max(0, i - 1)]);
+          along.y = 0;
+          along.normalize();
+          const inward = new T.Vector3(-along.z, 0, along.x).multiplyScalar(side ? -1 : 1);
+          const end = Math.min(i, run.length - 1 - i);
+          const section = profile.map(([x, y]) => {
+            const v = p.clone().addScaledVector(inward, x);
+            v.y += y - Math.max(0, 2 - end) * 0.47;
+            return v;
+          });
+          if (previous) {
+            for (let j = 1; j < section.length; j++) {
+              quad(previous[j - 1], previous[j], section[j - 1], section[j], steel);
+            }
+          }
+          if (end >= 2) {
+            const foot = p.clone().addScaledVector(inward, -0.05);
+            foot.y -= 0.45;
+            const a = foot.clone().addScaledVector(along, -0.075), b = foot.clone().addScaledVector(along, 0.075);
+            const up = new T.Vector3(0, 1.21, 0);
+            quad(a, b, a.clone().add(up), b.clone().add(up), post);
+          }
+          previous = section;
+        }
+      }
+      run.length = 0;
+      spectator = false;
+    }
+    for (let row = 0; row < rows; row += 2) {
+      const index = (side * rows + row) * stride;
+      const p = new T.Vector3().fromBufferAttribute(pos, index + offset);
+      const dx = p.x - pos.getX(index), dz = p.z - pos.getZ(index);
+      function nearby(x: number, z: number, radius: number) {
+        const a = x - p.x, b = z - p.z;
+        return a * dx + b * dz > 0 && a * a + b * b < radius * radius;
+      }
+      const atStand = stands.some(([x, , z]) => nearby(x, z, details ? 58 : 45));
+      // Fill the gaps between forest batches along the straights. Leave
+      // breaks near pit access, escape roads and the open runoff areas.
+      const straight = (row >= 465 && row < 681) || (row >= 968 && row < 1530)
+        || (row >= 2250 && row < 2490) || (row >= 2888 && row < 3030)
+        || (row >= 3630 && row < 4090) || (row >= 4240 && row < 4520);
+      let supported = atStand || Boolean(details && straight);
+      if (trees && !supported) {
+        let neighbors = 0;
+        for (let i = 0; i < trees.length; i += 6) {
+          if (nearby(trees[i], trees[i + 2], details ? 30 : 25) && ++neighbors >= 3) {
+            supported = true;
+            break;
+          }
+        }
+      }
+      if (!supported) flush();
+      else if (!run.length || p.distanceToSquared(run.at(-1)!) > 1) {
+        spectator ||= atStand;
+        run.push(p);
+      }
+    }
+    flush();
+  }
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  const mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide }));
+  mesh.name = 'Illustrative guardrails';
+  if (details) mesh.add(details.finish());
+  return mesh;
+}
+
+function verges(data: Float32Array, rows: number, sample: ReturnType<typeof terrainSampler>,
+                matrix?: Imagery['viewToUv'], weights?: Uint8Array) {
+  const widths = vergeWidths;
+  const stride = widths.length;
+  const count = 2 * rows * stride;
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const uv = new Float32Array(count * 2);
+  const distances = new Float32Array(count);
+  const runoff = new Uint8Array(count * 4);
+  const indices: number[] = [];
+  const edge = new T.Vector3(), outward = new T.Vector3(), point = new T.Vector3();
+  const grass = new T.Color('#596d43');
+  for (const [side, column] of [0, lanes - 1].entries()) {
+    for (let row = 0; row < rows; row++) {
+      edge.fromArray(data, (row * lanes + column) * 6);
+      outward.fromArray(data, (row * lanes + centerLane) * 6).sub(edge).normalize().negate();
+      const start = (side * rows + row) * stride;
+      for (const [j, width] of widths.entries()) {
+        const i = start + j;
+        point.copy(edge).addScaledVector(outward, width);
+        // Keep the first metre on the road's crossfall, then bury the toe
+        // below the DTM so adjacent triangles intersect even on steep slopes.
+        if (width > 1) {
+          const ground = sample(point.x, point.z) ?? edge.y - 1;
+          const blend = T.MathUtils.smoothstep(width, 1, 10);
+          point.y = T.MathUtils.lerp(point.y, ground, blend) + 0.05 - 0.3 * Math.max(0, width - 8);
+        }
+        point.toArray(positions, i * 3);
+        grass.toArray(colors, i * 3);
+        distances[i] = width;
+        if (weights) {
+          const source = (side * rows + row) * 4;
+          for (let k = 0; k < 4; k++) runoff[i * 4 + k] = weights[source + k];
+        }
+        if (matrix) {
+          for (const [axis, [a, b, c]] of matrix.entries()) uv[i * 2 + axis] = a * point.x + b * point.z + c;
+        }
+        if (row && j) {
+          const a = i - stride - 1, b = i - stride, c = i - 1;
+          if (side) indices.push(a, b, c, b, i, c);
+          else indices.push(a, c, b, b, c, i);
+        }
+      }
+    }
+  }
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position', new T.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new T.BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new T.BufferAttribute(uv, 2));
+  geometry.setAttribute('edgeDistance', new T.BufferAttribute(distances, 1));
+  geometry.setAttribute('runoff', new T.BufferAttribute(runoff, 4, true));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function terrainGroup(buffer: ArrayBuffer | null, manifest: Manifest, photo: T.Texture | null,
+                      roads: ReturnType<typeof roadGroup>[], trees: Float32Array | null,
+                      relief: ArrayBuffer | null, pits?: Structure) {
   const group = new T.Group();
-  const { ground, photographic } = terrainMaterials(photo);
+  const { ground, photographic, scenery, shade } = terrainMaterials(photo, pits ? pitPavement(pits) : undefined);
+  const shoulders: T.Mesh[] = [];
+  const switchSurface: ((illustrated: boolean) => void)[] = [];
   const result = {
-    group,
+    group, trees, canopyTexture: null as T.Texture | null,
+    setCanopyShade(enabled: boolean) {
+      shade.value = enabled ? result.canopyTexture : null;
+    },
+    setScenery(illustrated: boolean) {
+      if (scenery.value === illustrated) return;
+      for (const apply of switchSurface) apply(illustrated);
+      scenery.value = illustrated;
+    },
     setImagery(enabled: boolean) {
-      for (const mesh of group.children as T.Mesh[]) mesh.material = enabled && photographic ? photographic : ground;
+      const material = enabled && photographic ? photographic : ground;
+      for (const mesh of group.children as T.Mesh[]) mesh.material = material;
+      for (const mesh of shoulders) mesh.material = material;
+    },
+    shoulders, scenery, barriers: new T.Group(), operations: new T.Group(), raceWeekend: new T.Group(),
+    setVisible(visible: boolean) {
+      group.visible = visible;
+      for (const mesh of shoulders) mesh.visible = visible;
     },
   };
   if (!buffer) return result;
@@ -214,11 +457,56 @@ function terrainGroup(buffer: ArrayBuffer | null, manifest: Manifest, photo: T.T
   const slope = new T.Color('#4b5c42');
   const color = new T.Color();
   const matrix = manifest.terrain.imagery?.viewToUv;
+  const weights = matchesSpa(manifest.geometrySha256, manifest.roadRows) ? runoffWeights(manifest.roadRows) : undefined;
+  // The spatial index uses XZ only. Sample the untouched heights before grading
+  // the visual apron, then reuse the index for the matching illustrated verges.
+  const sample = terrainSampler(buffer, manifest.terrain.tiles);
+  const originals = new Map<number, Float32Array>();
+  const rawShoulders = pits ? roads.map(road => verges(road.data, manifest.roadRows, sample, matrix)) : [];
+  if (pits) {
+    for (const tile of manifest.terrain.tiles) {
+      const vertices = new Float32Array(buffer, tile.offset, tile.vertices * 6);
+      const raw = vertices.slice();
+      gradeApron(vertices, pits);
+      if (vertices.some((v, i) => v !== raw[i])) originals.set(tile.offset, raw);
+    }
+  }
+  if (pits) {
+    result.barriers.add(hairpinBarrier(sample));
+    paddock(sample, result.barriers, result.operations, result.raceWeekend);
+    circuitPosts(result.barriers, roads[0].data, sample);
+    const imagery = manifest.terrain.imagery;
+    if (trees && photo && imagery) {
+      result.trees = woodland(photo, imagery, sample, roads[0].data, trees, result.barriers,
+        manifest.terrain.structures ?? []);
+      result.canopyTexture = canopyMask(result.trees, imagery);
+    }
+    if (relief && imagery?.bounds && relief.byteLength === 524296) {
+      result.barriers.add(outerTerrain(relief, imagery, sample, manifest.origin[2] + 0.954));
+    }
+  }
+  for (const [i, road] of roads.entries()) {
+    const graded = verges(road.data, manifest.roadRows, sample, matrix, weights);
+    const mesh = new T.Mesh(graded, ground);
+    if (rawShoulders[i]) switchSurface.push(on => { mesh.geometry = on ? graded : rawShoulders[i]; });
+    mesh.receiveShadow = true;
+    shoulders.push(mesh);
+    road.group.add(mesh);
+  }
   for (const tile of manifest.terrain.tiles) {
     const data = new Float32Array(buffer, tile.offset, tile.vertices * 6);
     const index = new Uint32Array(buffer, tile.offset + data.byteLength, tile.indices);
     const shared = new T.InterleavedBuffer(data, 6);
     const geometry = new T.BufferGeometry();
+    const raw = originals.get(tile.offset);
+    if (raw) {
+      const graded = data.slice();
+      switchSurface.push(on => {
+        data.set(on ? graded : raw);
+        shared.needsUpdate = true;
+        geometry.computeBoundingSphere();
+      });
+    }
     geometry.setAttribute('position', new T.InterleavedBufferAttribute(shared, 3, 0));
     geometry.setAttribute('normal', new T.InterleavedBufferAttribute(shared, 3, 3));
     geometry.setIndex(new T.BufferAttribute(index, 1));
@@ -226,8 +514,8 @@ function terrainGroup(buffer: ArrayBuffer | null, manifest: Manifest, photo: T.T
     const uv = matrix ? new Float32Array(tile.vertices * 2) : null;
     for (let i = 0; i < tile.vertices; i++) {
       const x = data[i * 6], z = data[i * 6 + 2];
-      const height = data[i * 6 + 1] + manifest.origin[2];
-      const steepness = 1 - data[i * 6 + 4];
+      const height = (raw ?? data)[i * 6 + 1] + manifest.origin[2];
+      const steepness = 1 - (raw ?? data)[i * 6 + 4];
       const patch = Math.sin(x * 0.038 + Math.sin(z * 0.032)) * Math.cos(z * 0.071) * 0.11;
       const grain = Math.sin(x * 0.24 + z * 0.17) * 0.032;
       color.copy(valley).lerp(ridge, T.MathUtils.clamp((height - 350) / 160, 0, 1));
@@ -239,115 +527,20 @@ function terrainGroup(buffer: ArrayBuffer | null, manifest: Manifest, photo: T.T
     }
     if (uv) geometry.setAttribute('uv', new T.BufferAttribute(uv, 2));
     geometry.setAttribute('color', new T.BufferAttribute(colors, 3));
+    geometry.setAttribute('edgeDistance', new T.BufferAttribute(new Float32Array(tile.vertices).fill(20), 1));
+    geometry.setAttribute('runoff', new T.BufferAttribute(new Uint8Array(tile.vertices * 4), 4, true));
     geometry.computeBoundingSphere();
-    group.add(new T.Mesh(geometry, ground));
+    const tileMesh = new T.Mesh(geometry, ground);
+    // Keep the 12D shadow cost on distant hills. This sphere encloses the
+    // local pavement atlas including the pit entry and La Source.
+    const bounds = geometry.boundingSphere!;
+    tileMesh.receiveShadow = !!pits &&
+      bounds.center.distanceToSquared(new T.Vector3(-65, 15, -125)) < (bounds.radius + 380) ** 2;
+    group.add(tileMesh);
   }
   return result;
 }
 
-function vehicle() {
-  const root = new T.Group();
-  const shell = new T.Group();
-  root.add(shell);
-  const green = new T.MeshStandardMaterial({ color: '#c3e343', roughness: 0.35, metalness: 0.12 });
-  const dark = new T.MeshStandardMaterial({ color: '#192127', roughness: 0.62, metalness: 0.16 });
-  const rubber = new T.MeshStandardMaterial({ color: '#222426', roughness: 0.92 });
-  const alloy = new T.MeshStandardMaterial({ color: '#6f7a82', roughness: 0.43, metalness: 0.28 });
-  const red = new T.MeshBasicMaterial({ color: '#f94445' });
-  const cube = new T.BoxGeometry(1, 1, 1);
-  const oval = new T.SphereGeometry(1, 16, 8);
-  const axle = new T.LatheGeometry([
-    new T.Vector2(0.17, -0.15), new T.Vector2(0.29, -0.15),
-    new T.Vector2(0.335, -0.13), new T.Vector2(0.35, -0.09),
-    new T.Vector2(0.35, 0.09), new T.Vector2(0.335, 0.13),
-    new T.Vector2(0.29, 0.15), new T.Vector2(0.17, 0.15),
-  ], 20);
-  axle.rotateZ(Math.PI / 2);
-  const hub = new T.CylinderGeometry(0.12, 0.12, 0.29, 12);
-  hub.rotateZ(Math.PI / 2);
-  const hubParts: T.BufferGeometry[] = [hub];
-  for (const x of [-0.151, 0.151]) {
-    for (let spoke = 0; spoke < 5; spoke++) {
-      hubParts.push(new T.BoxGeometry(0.013, 0.09, 0.022)
-        .translate(0, 0.13, 0).rotateX(spoke * Math.PI * 0.4).translate(x, 0, 0));
-    }
-  }
-  const rim = mergeGeometries(hubParts);
-  const staticParts = new Map<T.Material, T.Mesh[]>();
-  function part(geometry: T.BufferGeometry, material: T.Material, x: number, y: number, z: number,
-                width: number, height: number, length: number) {
-    const mesh = new T.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    mesh.scale.set(width, height, length);
-    const parts = staticParts.get(material) ?? [];
-    parts.push(mesh);
-    staticParts.set(material, parts);
-    return mesh;
-  }
-  part(cube, dark, 0, 0.13, 0.1, 1.48, 0.12, 3.35);
-  part(oval, green, 0, 0.36, -0.70, 0.30, 0.205, 1.72);
-  part(oval, green, 0, 0.44, 0.95, 0.35, 0.33, 1.15);
-  part(oval, dark, 0, 0.57, -0.14, 0.29, 0.13, 0.46);
-  part(oval, alloy, 0, 0.64, -0.04, 0.15, 0.13, 0.17);
-  const halo = new T.TorusGeometry(0.27, 0.027, 8, 24);
-  halo.rotateX(Math.PI / 2);
-  part(halo, dark, 0, 0.81, -0.23, 1, 1, 1.6);
-  part(cube, dark, 0, 0.68, -0.64, 0.045, 0.27, 0.06);
-  for (const side of [-1, 1]) {
-    part(oval, green, side * 0.48, 0.31, 0.48, 0.26, 0.19, 0.83);
-    part(cube, green, side * 0.9, 0.22, -2.32, 0.065, 0.24, 0.46);
-    part(cube, dark, side * 0.62, 0.86, 2.0, 0.07, 0.44, 0.49);
-    part(cube, dark, side * 0.64, 0.29, -2.30, 0.40, 0.042, 0.28).rotation.x = -0.13;
-    part(cube, alloy, side * 0.41, 0.69, -0.58, 0.16, 0.055, 0.075);
-    const arm = part(cube, dark, side * 0.45, 0.36, -1.60, 0.7, 0.05, 0.10);
-    arm.rotation.y = side * 0.16;
-    part(cube, dark, side * 0.45, 0.34, 1.53, 0.7, 0.06, 0.12);
-  }
-  part(cube, dark, 0, 0.15, -2.34, 1.84, 0.075, 0.45);
-  part(cube, green, 0, 0.23, -2.23, 1.53, 0.065, 0.18);
-  part(cube, dark, 0, 0.71, 1.94, 0.14, 0.62, 0.13);
-  part(cube, green, 0, 0.96, 2.0, 1.27, 0.09, 0.42);
-  part(cube, dark, 0, 0.86, 2.09, 1.20, 0.065, 0.29);
-  part(cube, red, 0, 0.33, 2.015, 0.12, 0.08, 0.055);
-  for (const [material, parts] of staticParts) {
-    const geometry = mergeGeometries(parts.map((part) => {
-      part.updateMatrix();
-      return part.geometry.clone().applyMatrix4(part.matrix);
-    }));
-    const mesh = new T.Mesh(geometry, material);
-    mesh.castShadow = true;
-    shell.add(mesh);
-  }
-  const wheels: { pivot: T.Group; roll: T.Group; front: boolean }[] = [];
-  for (const x of [-0.83, 0.83]) {
-    for (const z of [-1.61, 1.53]) {
-      const pivot = new T.Group();
-      const roll = new T.Group();
-      const tyre = new T.Mesh(axle, rubber);
-      tyre.castShadow = true;
-      roll.add(tyre, new T.Mesh(rim, alloy));
-      pivot.add(roll);
-      pivot.position.set(x, 0.35, z);
-      shell.add(pivot);
-      wheels.push({ pivot, roll, front: z < 0 });
-    }
-  }
-  const alpha = new Uint8Array(64 * 64 * 4);
-  for (let y = 0; y < 64; y++) {
-    for (let x = 0; x < 64; x++) {
-      const radius = Math.hypot(x / 31.5 - 1, y / 31.5 - 1);
-      alpha[(y * 64 + x) * 4 + 1] = Math.round(255 * (1 - T.MathUtils.smoothstep(radius, 0.34, 1)));
-    }
-  }
-  const opacity = new T.DataTexture(alpha, 64, 64);
-  opacity.minFilter = opacity.magFilter = T.LinearFilter;
-  opacity.needsUpdate = true;
-  const contact = new T.Mesh(new T.PlaneGeometry(3, 5.5).rotateX(-Math.PI / 2),
-    new T.MeshBasicMaterial({ color: '#222126', alphaMap: opacity, transparent: true, opacity: 0.33, depthWrite: false }));
-  contact.position.y = 0.024;
-  root.add(contact);
-  return { root, wheels, contact };
-}
 
 export async function loadScene() {
   const manifest: Manifest = await (await asset('manifest.json')).json();
@@ -356,7 +549,7 @@ export async function loadScene() {
   const sceneryWarnings: string[] = [];
   const imagery = manifest.terrain.imagery;
   const vegetation = manifest.terrain.vegetation;
-  const [road, banked, evidence, terrain, csv, photo, trees] = await Promise.all([
+  const [road, banked, evidence, terrain, csv, photo, trees, relief] = await Promise.all([
     buffer('road.bin'), buffer('road-banked.bin'), buffer('evidence.bin'),
     manifest.terrain.tiles.length ? buffer('terrain.bin') : null,
     asset('replay.csv').then((response) => response.text()).catch((error: Error) => error),
@@ -368,6 +561,9 @@ export async function loadScene() {
       sceneryWarnings.push('Vegetation asset unavailable');
       return null;
     }) : null,
+    imagery?.bounds && matchesSpa(manifest.geometrySha256, manifest.roadRows)
+      ? fetch(new URL('../spa-relief.bin', import.meta.url)).then(r => r.ok ? r.arrayBuffer() : null)
+        .catch(() => null) : null,
   ]);
   if (photo) photo.colorSpace = T.SRGBColorSpace;
   if (road.byteLength !== manifest.roadRows * lanes * 6 * 4 ||
@@ -385,36 +581,85 @@ export async function loadScene() {
     bounds.expandByPoint(point);
   }
   const elevation: [number, number] = [bounds.min.y, bounds.max.y];
+  const pits = terrain && matchesSpa(manifest.geometrySha256, manifest.roadRows)
+    ? manifest.terrain.structures?.find(s => s.kind === 'pits') : undefined;
   const asphaltMap = asphaltTexture();
-  const asphalt = new T.MeshStandardMaterial({ color: '#b0b0b0', map: asphaltMap, roughness: 0.94 });
-  const ranges = manifest.terrain.kerbs ?? [];
+  const gridLabels = pits ? gridNumbers() : null;
+  const asphalt = new T.MeshStandardMaterial({ color: '#b7b6b3', map: asphaltMap, roughness: 0.86 });
+  asphalt.onBeforeCompile = (shader) => {
+    shader.uniforms.showGrid = terrainLayer.scenery;
+    if (gridLabels) shader.uniforms.gridLabels = { value: gridLabels };
+    shader.vertexShader = 'attribute float wear; varying float vWear; varying vec2 straight;\n' + shader.vertexShader
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vWear = wear;
+        straight = ${pitCoordinates} * position.xz;`);
+    shader.fragmentShader = 'uniform sampler2D gridLabels; uniform bool showGrid; varying vec2 straight; varying float vWear;\n' + shader.fragmentShader
+      .replace('#include <roughnessmap_fragment>', `
+        #include <roughnessmap_fragment>
+        diffuseColor.rgb *= vWear;
+        if (showGrid) {
+          float grit = sampledDiffuseColor.a - .5;
+          vec2 block = straight / vec2(9.3,36.7) + .1;
+          float seed = fract(dot(floor(block),vec2(.3247,.8351)));
+          vec2 patchUv = fract(block) + vec2(.15,-.29)*(seed-.5);
+          vec2 edge = abs(patchUv - .5) - vec2(.108,.083);
+          float seam = max(edge.x,edge.y*3.94) + grit*.011 + step(.27,seed);
+          float rubber = 1.0 - smoothstep(.947,.977,vWear + grit*.042);
+          diffuseColor.rgb *= 1.0 - .086*(1.0-smoothstep(-.003,.003,seam))
+            - .17*(1.0-smoothstep(0.,.006,abs(seam))) - .135*rubber;
+          roughnessFactor -= .09*rubber;
+        }
+        ${pits ? gridPaint : ''}
+        roughnessFactor += (vWear - 1.0) * 0.35 + (sampledDiffuseColor.a - 0.5) * 0.12;
+      `);
+  };
+  const ranges = matchesSpa(manifest.geometrySha256, manifest.roadRows) ? spaKerbs : manifest.terrain.kerbs ?? [];
   const roads = [roadGroup(data, manifest.roadRows, codes, elevation, asphalt, ranges),
     roadGroup(new Float32Array(banked), manifest.roadRows, codes, elevation, asphalt, ranges)];
-  const terrainLayer = terrainGroup(terrain, manifest, photo);
   let treeData: Float32Array | null = null;
   if (trees && vegetation) {
     if (trees.byteLength === vegetation.count * 6 * 4) treeData = new Float32Array(trees);
     else sceneryWarnings.push('Vegetation asset incomplete');
   }
-  const canopy = forest(treeData);
-  const trackside = buildings(manifest.terrain.structures ?? []);
+  const terrainLayer = terrainGroup(terrain, manifest, photo, roads, treeData, relief, pits);
+  const materials = matchesSpa(manifest.geometrySha256, manifest.roadRows) && terrain ? tracksideMaterials() : undefined;
+  const rails = terrainLayer.shoulders.map((shoulder, i) => {
+    const mesh = guardrails(shoulder.geometry, manifest.roadRows, treeData, manifest.terrain.structures ?? [],
+      roads[i].data, materials);
+    shoulder.add(mesh);
+    return mesh;
+  });
+  const { operations, raceWeekend } = terrainLayer;
+  const activityTime = { value: 0 };
+  const windTime = { value: 0 };
+  const updateGrass = vergesideGrass(pits ? terrainLayer.shoulders : [], manifest.roadRows, windTime);
+  const canopy = forest(terrainLayer.trees, windTime);
+  const { group: trackside, updateStands } = buildings(manifest.terrain.structures ?? [], operations, raceWeekend, activityTime);
+  trackside.add(operations, raceWeekend);
+  if (pits && materials) trackside.add(pitStraight(data, materials, operations), terrainLayer.barriers);
   const car = vehicle();
   car.root.visible = false;
   const scene = new T.Scene();
   const haze = new T.Color('#becdd1');
   scene.background = haze;
-  scene.fog = new T.FogExp2(haze, 0.00024);
-  scene.add(new T.HemisphereLight('#e1eeff', '#9c916f', 1.5));
-  const sun = new T.DirectionalLight('#fff0d9', 2.20);
+  scene.fog = new T.FogExp2(haze, 0.00028);
+  const ambient = new T.HemisphereLight('#e1eeff', '#a0987e', 1.32);
+  scene.add(ambient);
+  const sun = new T.DirectionalLight('#fff1dd', 2.42);
   const sunDirection = new T.Vector3(-0.67, 0.79, 0.35).normalize();
   const sky = horizon(haze, sunDirection);
-  sun.position.copy(sunDirection).multiplyScalar(23);
+  for (const root of [trackside, canopy.group]) root.traverse(node => {
+    if (!(node instanceof T.Mesh) || node.material.transparent) return;
+    if (node instanceof T.InstancedMesh && node.count < 4000) node.castShadow = true;
+    if (!node.material.alphaTest) node.receiveShadow = true;
+  });
+  sun.position.copy(sunDirection).multiplyScalar(160);
   sun.castShadow = true;
-  Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 0.5, far: 46 });
+  Object.assign(sun.shadow.camera, { left: -68, right: 68, top: 68, bottom: -68, near: 1, far: 320 });
   sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.bias = -0.00012;
-  sun.shadow.normalBias = 0.02;
+  sun.shadow.normalBias = 0.049;
   const trajectory = new T.LineSegments(new T.BufferGeometry(), new T.LineBasicMaterial({color: '#ffe56a'}));
   const finish = new T.Mesh(new T.RingGeometry(0.75, 1.05, 24),
     new T.MeshBasicMaterial({ color: '#ff795e', side: T.DoubleSide }));
@@ -447,17 +692,20 @@ export async function loadScene() {
     car.root.visible = frame.hasPose;
     car.root.position.copy(frame.position);
     car.root.quaternion.copy(frame.rotation);
+    // Illustrative steering ratio for the cockpit control only.
+    car.dash(frame.values.speed);
+    car.controls.rotation.z = (frame.values.steering ?? 0) * 9;
     for (const { pivot, roll, front } of car.wheels) {
       if (front) pivot.rotation.y = frame.values.steering ?? 0;
       roll.rotation.x = (-frame.distance / 0.35) % (2 * Math.PI);
     }
     sun.target.position.copy(frame.position);
-    sun.position.copy(frame.position).addScaledVector(sunDirection, 23);
+    sun.position.copy(frame.position).addScaledVector(sunDirection, 160);
   }
 
   return {
-    scene, manifest, csv, centers, bounds, elevation, roads, hills: terrainLayer.group, terrainLayer,
-    canopy, trackside, trajectory, finish, sky, photo, asphaltMap, sceneryWarnings, setReplay, updateCar,
-    contactShadow: car.contact,
+    scene, car, ambient, sun, sunDirection, manifest, csv, centers, bounds, elevation, roads, hills: terrainLayer.group, terrainLayer,
+    canopy, trackside, operations, raceWeekend, rails, trajectory, finish, sky, photo, asphaltMap, sceneryWarnings, setReplay, updateCar,
+    contactShadow: car.contact, activityTime, windTime, updateStands, updateGrass,
   };
 }
