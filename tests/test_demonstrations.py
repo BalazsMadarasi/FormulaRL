@@ -136,3 +136,150 @@ def test_named_collection_records_the_protocol_and_exact_reset(
     assert episode["spawn_station_m"] == 260.0
     assert episode["initial_speed_mps"] == 12.0
     assert episode["outcome"] == "section_complete"
+
+
+def test_experimental_teacher_preserves_qualification_and_checks_evidence(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from formularl import training_eval
+    from formularl.training_config import TrainingConfig
+    from scripts import generate_demonstrations as collector
+
+    def write(name, value):
+        path = tmp_path / name
+        path.write_text(json.dumps(value), encoding="utf-8")
+        return path
+
+    def digest(path):
+        return collector._fingerprint(path)["sha256"]
+
+    def pin(record, path):
+        record["fingerprints"][collector._fingerprint(path)["path"]] = digest(path)
+
+    plan = write("plan.npz", {})
+    manifest = write("plan.manifest.json", {})
+    settings = write("expert-settings.json", {})
+    geometry = write("geometry.npz", {})
+    vehicle = write("vehicle.toml", {})
+    quality = write("driving-quality.json", {})
+    reserved = write("reserved.toml", list(range(100, 116)))
+    screen_protocol = write("screen.toml", list(range(7)))
+    development_protocol = write("development.toml", list(range(10, 36)))
+    monkeypatch.setattr(collector, "profile_path", lambda _: vehicle)
+    monkeypatch.setattr(
+        training_eval,
+        "load_evaluation_protocol",
+        lambda path: (
+            "test",
+            300.0,
+            [SimpleNamespace(seed=seed) for seed in json.loads(path.read_text())],
+        ),
+    )
+    config = TrainingConfig(
+        circuit="spa", spa_plan_path=str(plan), spa_geometry_path=str(geometry)
+    )
+
+    def evaluation(protocol, laps):
+        seeds = json.loads(protocol.read_text())
+        return {
+            "circuit": "spa",
+            "circuit_length_m": 6948.0,
+            "geometry_sha256": digest(geometry),
+            "vehicle_profile": "calibrated",
+            "time_limit_s": 300.0,
+            "policy": "controller",
+            "seeds": seeds,
+            "summary": {"median_lap_time_s": 134.0} if laps else None,
+            "provenance": {
+                "racing_plan_sha256": digest(plan),
+                "expert_settings_sha256": digest(settings),
+                "spa_traction_reserve": True,
+                "protocol_sha256": digest(protocol),
+            },
+            "episodes": [
+                {
+                    "seed": seed,
+                    "scenario": str(seed),
+                    "episode_kind": "full_lap" if i < laps else "section",
+                    "outcome": "lap_complete" if i < laps else "section_complete",
+                    "completed": i < laps,
+                    "terminal_physics_status": "ok",
+                    "projection_invalid_steps": 0,
+                    "lap_time_s": 134.0 if i < laps else None,
+                    "section_time_s": 10.0 if i >= laps else None,
+                    "reset_options": {},
+                    "start_station_m": 0.0,
+                    "episode_distance_m": 6948.0 if i < laps else 100.0,
+                    "initial_speed_mps": 20.0,
+                    "initial_lateral_m": 0.0,
+                    "initial_heading_error_rad": 0.0,
+                }
+                for i, seed in enumerate(seeds)
+            ],
+        }
+
+    screen = write("screen.json", evaluation(screen_protocol, 0))
+    development = write("development.json", evaluation(development_protocol, 10))
+    reference = write("reference.json", evaluation(development_protocol, 10))
+    record = {
+        "schema_version": 1,
+        "status": "experimental",
+        "candidate": {
+            "plan": plan.as_posix(),
+            "plan_sha256": digest(plan),
+            "expert_settings": settings.as_posix(),
+            "spa_traction_reserve": True,
+        },
+        "development": {
+            "pace_and_reliability_gates_passed": True,
+            "steering_stability_passed": False,
+            "steering_blockers": ["test steering regression"],
+            "screen_evaluation": screen.as_posix(),
+            "screen_protocol": screen_protocol.as_posix(),
+            "evaluation": development.as_posix(),
+            "protocol": development_protocol.as_posix(),
+            "reference_evaluation": reference.as_posix(),
+            "steering_report": quality.as_posix(),
+        },
+        "independent": {
+            "protocol": reserved.as_posix(),
+            "sha256": digest(reserved),
+            "driven": False,
+            "passed": False,
+        },
+        "fingerprints": {},
+    }
+    for path in (
+        plan,
+        manifest,
+        settings,
+        geometry,
+        vehicle,
+        quality,
+        reserved,
+        screen,
+        screen_protocol,
+        development,
+        development_protocol,
+        reference,
+    ):
+        pin(record, path)
+    selection = write("selection.json", record)
+    with pytest.raises(ValueError, match="blocked"):
+        collector.check_teacher(config, selection)
+    assert collector.check_teacher(config, selection, experimental=True) == (
+        settings,
+        True,
+        set(range(100, 116)),
+    )
+    failed = evaluation(screen_protocol, 0)
+    failed["episodes"][0]["projection_invalid_steps"] = 1
+    write("screen.json", failed)
+    with pytest.raises(ValueError, match="fingerprint differs"):
+        collector.check_teacher(config, selection, experimental=True)
+    pin(record, screen)
+    write("selection.json", record)
+    with pytest.raises(ValueError, match="screen_evaluation checks"):
+        collector.check_teacher(config, selection, experimental=True)

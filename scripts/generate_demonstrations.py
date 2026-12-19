@@ -149,6 +149,22 @@ class RolloutWorker:
                 or manifest["run_metadata"].get("racing_plan")
                 != spa_plan_identity(config)
                 or manifest["config"]["vehicle_profile"] != config.vehicle_profile
+                or (
+                    config.spa_plan_path
+                    and manifest["run_metadata"].get("teacher_mode", "qualified")
+                    != (
+                        "experimental"
+                        if getattr(args, "experimental_teacher", False)
+                        else "qualified"
+                    )
+                )
+                or (
+                    getattr(args, "experimental_teacher", False)
+                    and manifest["run_metadata"]
+                    .get("teacher_selection", {})
+                    .get("sha256")
+                    != _fingerprint(args.teacher_selection)["sha256"]
+                )
             ):
                 raise ValueError(
                     "The learner checkpoint does not match the demonstration simulator."
@@ -288,6 +304,8 @@ def write_dataset(
         argv.extend(("--spa-plan", str(args.spa_plan)))
     if args.teacher_selection is not None:
         argv.extend(("--teacher-selection", str(args.teacher_selection)))
+    if getattr(args, "experimental_teacher", False):
+        argv.append("--experimental-teacher")
     if args.profile_section_starts:
         argv.append("--profile-section-starts")
     if args.learner is not None:
@@ -337,6 +355,14 @@ def write_dataset(
                 "racing_plan": spa_plan_identity(config),
                 "teacher_selection": _fingerprint(args.teacher_selection),
                 "spa_traction_reserve": args.spa_traction_reserve,
+                **(
+                    {
+                        "teacher_mode": "experimental",
+                        "teacher_limitations": args.teacher_limitations,
+                    }
+                    if getattr(args, "experimental_teacher", False)
+                    else {}
+                ),
             }
             if config.spa_plan_path
             else {}
@@ -458,13 +484,138 @@ def _record_result(result: Collection) -> None:
     )
 
 
-def check_teacher(
-    config: TrainingConfig, selection: Path
+def _check_experimental_teacher(
+    config: TrainingConfig, record: dict[str, Any]
 ) -> tuple[Path, bool, set[int]]:
-    """Require the reviewed selection and matching independent driving evidence."""
+    """Check development evidence without treating it as independent qualification."""
+    from formularl.training_eval import load_evaluation_protocol
+    from scripts.run_experiment import evaluation_gate
+
+    development, independent = record["development"], record["independent"]
+    if (
+        record["schema_version"] != 1
+        or record["status"] != "experimental"
+        or development["pace_and_reliability_gates_passed"] is not True
+        or development["steering_stability_passed"] is not False
+        or not development["steering_blockers"]
+        or independent.get("driven") is not False
+        or independent.get("passed") is not False
+    ):
+        raise ValueError(
+            "Expected a separate, explicitly unqualified experimental teacher."
+        )
+    candidate = record["candidate"]
+    identity = spa_plan_identity(config)
+    plan = Path(candidate["plan"])
+    settings = Path(candidate["expert_settings"])
+    reserve = candidate["spa_traction_reserve"]
+    if (
+        identity is None
+        or candidate["plan_sha256"] != identity["sha256"]
+        or reserve is not True
+    ):
+        raise ValueError("Experimental teacher plan or traction reserve differs.")
+    geometry = spa_geometry_path(config)
+    vehicle = profile_path(config.vehicle_profile)
+    protocol = Path(independent["protocol"])
+    required = (
+        plan,
+        plan.with_suffix(".manifest.json"),
+        settings,
+        geometry,
+        vehicle,
+        protocol,
+        Path(development["screen_evaluation"]),
+        Path(development["screen_protocol"]),
+        Path(development["evaluation"]),
+        Path(development["protocol"]),
+        Path(development["reference_evaluation"]),
+        Path(development["steering_report"]),
+    )
+    fingerprints = record["fingerprints"]
+    for path in required:
+        pin = _fingerprint(path)
+        if fingerprints.get(pin["path"]) != pin["sha256"]:
+            raise ValueError(f"Experimental teacher fingerprint differs for {path}.")
+    for path, digest in fingerprints.items():
+        if _fingerprint(Path(path))["sha256"] != digest:
+            raise ValueError(f"Experimental teacher fingerprint differs for {path}.")
+    if (
+        _fingerprint(plan)["sha256"] != identity["sha256"]
+        or _fingerprint(plan.with_suffix(".manifest.json"))["sha256"]
+        != identity["manifest_sha256"]
+        or _fingerprint(protocol)["sha256"] != independent["sha256"]
+    ):
+        raise ValueError("Experimental teacher plan or reserved protocol differs.")
+    _, _, reserved_cases = load_evaluation_protocol(protocol)
+    reserved_seeds = {case.seed for case in reserved_cases}
+    if len(reserved_cases) != 16 or len(reserved_seeds) != 16:
+        raise ValueError("Expected the frozen 16-case independent protocol.")
+    for evidence_key, protocol_key, gate in (
+        ("screen_evaluation", "screen_protocol", {"laps": 0, "sections": 7}),
+        (
+            "evaluation",
+            "protocol",
+            {
+                "laps": 10,
+                "sections": 16,
+                "max_median_lap_time_s": 143.0,
+                "max_paired_delta_s": 0.0,
+                "reference": development["reference_evaluation"],
+            },
+        ),
+    ):
+        evidence = json.loads(
+            Path(development[evidence_key]).read_text(encoding="utf-8")
+        )
+        cases_path = Path(development[protocol_key])
+        _, _, cases = load_evaluation_protocol(cases_path)
+        seeds = {row["seed"] for row in evidence["episodes"]}
+        provenance = evidence["provenance"]
+        result = evaluation_gate(evidence, {**gate, "max_invalid_projections": 0})
+        if (
+            result["gate_issues"]
+            or seeds != {case.seed for case in cases}
+            or seeds != set(evidence["seeds"])
+            or len(seeds) != len(evidence["episodes"])
+            or reserved_seeds.intersection(seeds)
+            or evidence["policy"] != "controller"
+            or evidence["geometry_sha256"] != _fingerprint(geometry)["sha256"]
+            or evidence["vehicle_profile"] != config.vehicle_profile
+            or provenance["racing_plan_sha256"] != identity["sha256"]
+            or provenance["expert_settings_sha256"] != _fingerprint(settings)["sha256"]
+            or provenance.get("spa_traction_reserve") is not True
+            or provenance["protocol_sha256"] != _fingerprint(cases_path)["sha256"]
+            or any(
+                row["terminal_physics_status"] != "ok"
+                or row["outcome"] not in ("lap_complete", "section_complete")
+                or not np.isfinite(
+                    row["lap_time_s"]
+                    if row["episode_kind"] == "full_lap"
+                    else row["section_time_s"]
+                )
+                for row in evidence["episodes"]
+            )
+        ):
+            raise ValueError(f"Experimental teacher failed the {evidence_key} checks.")
+        if evidence_key == "evaluation" and (
+            not np.isfinite(result["median_lap_time_s"])
+            or result["comparison"]["paired_laps"] != 10
+            or not np.isfinite(result["comparison"]["paired_median_delta_s"])
+        ):
+            raise ValueError("Experimental teacher requires ten finite paired laps.")
+    return settings, reserve, reserved_seeds
+
+
+def check_teacher(
+    config: TrainingConfig, selection: Path, *, experimental: bool = False
+) -> tuple[Path, bool, set[int]]:
+    """Require independent evidence by default; research mode is explicit."""
     from scripts.run_experiment import evaluation_gate
 
     record = json.loads(selection.read_text(encoding="utf-8"))
+    if experimental:
+        return _check_experimental_teacher(config, record)
     development, independent = record["development"], record["independent"]
     if (
         record["schema_version"] != 1
@@ -579,12 +730,17 @@ def main() -> None:
     parser.add_argument(
         "--teacher-selection",
         type=Path,
-        help="Reviewed optimized expert selection with independent evidence.",
+        help="Reviewed optimized expert selection or separate experimental record.",
+    )
+    parser.add_argument(
+        "--experimental-teacher",
+        action="store_true",
+        help="Allow a development-tested, explicitly unqualified teacher for research.",
     )
     parser.add_argument(
         "--check-teacher",
         action="store_true",
-        help="Check qualified teacher readiness without collecting.",
+        help="Check teacher readiness without collecting.",
     )
     parser.add_argument("--expert-settings", dest="expert_settings_file", type=Path)
     parser.add_argument(
@@ -639,8 +795,15 @@ def main() -> None:
                 args.expert_settings_file,
                 args.spa_traction_reserve,
                 reserved_seeds,
-            ) = check_teacher(args.config_resolved, args.teacher_selection)
-        elif args.teacher_selection or args.check_teacher:
+            ) = check_teacher(
+                args.config_resolved,
+                args.teacher_selection,
+                experimental=args.experimental_teacher,
+            )
+            if args.experimental_teacher:
+                record = json.loads(args.teacher_selection.read_text(encoding="utf-8"))
+                args.teacher_limitations = record["development"]["steering_blockers"]
+        elif args.teacher_selection or args.check_teacher or args.experimental_teacher:
             raise ValueError("Teacher readiness requires a Spa plan.")
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.error(str(error))
@@ -760,13 +923,20 @@ def main() -> None:
                 racing_plan=worker.env.racing_plan,
                 traction_reserve=worker.traction_reserve,
             )
-        print("Frozen optimized teacher is eligible for collection.")
+        print(
+            "EXPERIMENTAL ONLY: development-tested teacher; "
+            "not independently qualified."
+            if args.experimental_teacher
+            else "Frozen optimized teacher is eligible for collection."
+        )
         return
     cases = scenarios(args)
     if reserved_seeds.intersection(case.seed for case in cases):
         parser.error("Collection seeds overlap the teacher's independent protocol.")
     if not cases:
         parser.error("Select at least one full lap, section or ceiling probe.")
+    if args.experimental_teacher:
+        print("EXPERIMENTAL ONLY: collecting from an unqualified teacher.", flush=True)
     args.output_dir.mkdir(parents=True, exist_ok=False)
     results = []
     started = perf_counter()

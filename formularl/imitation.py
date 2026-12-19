@@ -58,7 +58,11 @@ RECOVERY_STD_FLOORS = {
 
 
 def _read_dataset(
-    path: Path, config: TrainingConfig, use_steering_sequences: bool
+    path: Path,
+    config: TrainingConfig,
+    use_steering_sequences: bool,
+    *,
+    experimental_teacher: bool = False,
 ) -> tuple[dict, list[NDArray], NDArray, NDArray]:
     manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
     archive_path = path / "decisions.npz"
@@ -84,11 +88,15 @@ def _read_dataset(
         or not manifest.get("teacher_selection")
         or type(manifest.get("spa_traction_reserve")) is not bool
     ):
-        raise ValueError(
-            f"Plan observation or qualified teacher identity differs in {path}."
-        )
+        raise ValueError(f"Plan observation or teacher identity differs in {path}.")
     if config.spa_plan_path is not None:
         from scripts.generate_demonstrations import check_teacher
+
+        mode = "experimental" if experimental_teacher else "qualified"
+        if manifest.get("teacher_mode", "qualified") != mode:
+            raise ValueError(
+                f"Explicit teacher mode differs from the dataset in {path}."
+            )
 
         selection = manifest["teacher_selection"]
         selection_path = ROOT / selection["path"]
@@ -97,7 +105,16 @@ def _read_dataset(
             != selection["sha256"]
         ):
             raise ValueError(f"Teacher selection fingerprint differs in {path}.")
-        settings_path, reserve, reserved_seeds = check_teacher(config, selection_path)
+        settings_path, reserve, reserved_seeds = check_teacher(
+            config, selection_path, experimental=experimental_teacher
+        )
+        if experimental_teacher:
+            record = json.loads(selection_path.read_text(encoding="utf-8"))
+            if (
+                manifest.get("teacher_limitations")
+                != record["development"]["steering_blockers"]
+            ):
+                raise ValueError(f"Experimental teacher limitations differ in {path}.")
         if (
             manifest["spa_traction_reserve"] != reserve
             or manifest["expert_settings"]["settings_file"]["sha256"]
@@ -228,6 +245,7 @@ def fit_actor(
     checkpoint_every: int = 0,
     retain_parent_fraction: float = 0.0,
     steering_sequence_weight: float = 0.0,
+    experimental_teacher: bool = False,
 ) -> dict:
     """Fit Gaussian means, retaining standard PPO prediction and bundle semantics."""
     if (
@@ -244,11 +262,18 @@ def fit_actor(
         or not 0 <= retain_parent_fraction <= 1
         or (retain_parent_fraction and (initialize_actor is None or len(datasets) < 2))
         or not 0 <= steering_sequence_weight <= 1
+        or (experimental_teacher and config.spa_plan_path is None)
     ):
         raise ValueError("Use normalized Spa PPO, data and valid supervised settings.")
     started = perf_counter()
     archives = [
-        _read_dataset(path, config, bool(steering_sequence_weight)) for path in datasets
+        _read_dataset(
+            path,
+            config,
+            bool(steering_sequence_weight),
+            experimental_teacher=experimental_teacher,
+        )
+        for path in datasets
     ]
     loaded = [(manifest, data) for manifest, data, _, _ in archives]
     plan_conditioned = config.spa_plan_path is not None
@@ -265,7 +290,7 @@ def fit_actor(
                 or manifest["spa_traction_reserve"] != teacher["spa_traction_reserve"]
             ):
                 raise ValueError(
-                    "Plan imitation requires distinct episode seeds and one qualified teacher."
+                    "Plan imitation requires distinct episode seeds and one teacher."
                 )
             seen_seeds.update(seeds)
     sequence_offsets = np.cumsum([0, *(len(data[0]) for _, data in loaded)])
@@ -305,6 +330,9 @@ def fit_actor(
         )
         metadata["teacher_selection"] = teacher["teacher_selection"]
         metadata["spa_traction_reserve"] = teacher["spa_traction_reserve"]
+        if experimental_teacher:
+            metadata["teacher_mode"] = "experimental"
+            metadata["teacher_limitations"] = teacher["teacher_limitations"]
         metadata["teacher_expert_settings"] = teacher["expert_settings"][
             "settings_file"
         ]
@@ -390,6 +418,11 @@ def fit_actor(
                 or norm is None
                 or not norm.norm_obs
                 or previous_metadata.get("racing_plan") != metadata.get("racing_plan")
+                or (
+                    plan_conditioned
+                    and previous_metadata.get("teacher_mode", "qualified")
+                    != teacher.get("teacher_mode", "qualified")
+                )
                 or previous_metadata.get("simulation_geometry_sha256")
                 != metadata["simulation_geometry_sha256"]
                 or previous_metadata["source_sha256"].get(profile_key)
@@ -586,6 +619,9 @@ def fit_actor(
             "best_metrics": history[best_epoch - 1],
             "final_metrics": history[-1],
         }
+        if experimental_teacher:
+            summary["teacher_mode"] = "experimental"
+            summary["teacher_limitations"] = teacher["teacher_limitations"]
         _json_write(output / "learning_curves.json", history)
         _json_write(output / "summary.json", summary)
         return summary

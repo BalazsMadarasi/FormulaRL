@@ -16,6 +16,11 @@ def main() -> None:
     parser.add_argument(
         "--spa-plan", type=Path, help="Enable spa-plan-v1 with this frozen plan."
     )
+    parser.add_argument(
+        "--experimental-teacher",
+        action="store_true",
+        help="Explicitly fit datasets from an unqualified experimental teacher.",
+    )
     parser.add_argument("--data", type=Path, nargs="+", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
@@ -70,6 +75,7 @@ def main() -> None:
         checkpoint_every=args.checkpoint_every,
         retain_parent_fraction=args.retain_parent_fraction,
         steering_sequence_weight=args.steering_sequence_weight,
+        experimental_teacher=args.experimental_teacher,
     )
     print(
         f"Best validation actor {Path(config.output_dir) / result['best_checkpoint']}"
