@@ -65,7 +65,7 @@ def _digest(value):
 
 
 def _context(track, parameters, road, limits, ceiling):
-    return {
+    context = {
         "geometry_sha256": track.geometry_sha256,
         "historical_bank": track.historical_bank,
         "vehicle_parameters_sha256": _digest(asdict(parameters)),
@@ -73,6 +73,9 @@ def _context(track, parameters, road, limits, ceiling):
         "expert_limits": asdict(limits),
         "speed_ceiling_mps": ceiling,
     }
+    if track.drs_zones:
+        context["drs_zones_m"] = [list(zone) for zone in track.drs_zones]
+    return context
 
 
 @dataclass(frozen=True)

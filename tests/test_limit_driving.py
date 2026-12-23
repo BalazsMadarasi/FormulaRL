@@ -1,5 +1,6 @@
 """Vectorized physics, minimum-time planning and control on an undulating oval."""
 
+from copy import copy
 from math import pi
 
 import numpy as np
@@ -16,8 +17,10 @@ from formularl.training_config import PROFILE_FILES, TrainingConfig, profile_pat
 from formularl.vehicle_forces import VehicleParameters
 
 
-@pytest.fixture(scope="module")
-def track():
+@pytest.fixture(
+    scope="module", params=[(), ((0.15, 0.35), (0.95, 0.03))], ids=["closed", "drs"]
+)
+def track(request):
     angle = np.linspace(0, 2 * pi, 4001)
     x, y = 260 * np.cos(angle), 110 * np.sin(angle)
     arc = np.r_[0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
@@ -29,7 +32,7 @@ def track():
     profiles = np.c_[6 + np.cos(angle), -6 + 0.5 * np.sin(angle), 0 * angle]
     positions[-1], profiles[-1] = positions[0], profiles[0]
     coefficients = CubicSpline(station, positions, bc_type="periodic").c
-    return SpaTrack(
+    track = SpaTrack(
         {
             "xyz_coefficients": np.pad(
                 coefficients.transpose(1, 2, 0), ((0, 0), (0, 0), (2, 0))
@@ -50,6 +53,11 @@ def track():
         },
         historical_bank=False,
     )
+    track.drs_zones = tuple(
+        (opens * track.length_m, closes * track.length_m)
+        for opens, closes in request.param
+    )
+    return track
 
 
 @pytest.fixture(scope="module")
@@ -128,6 +136,21 @@ def test_vectorized_transitions_match_the_scalar_environment(track, plan):
         reached.add(info["outcome"])
     # The noise sweep must exercise both successful and failed terminations.
     assert "section_complete" in reached and len(reached) > 1
+
+
+def test_wing_opens_only_in_zones_and_closes_for_braking(track, plan):
+    s = track.length_m * np.array([0.14, 0.2, 0.36, 0.96, 0.02, 1.02, 0.04])
+    inside = np.array([0, 1, 0, 1, 1, 1, 0], dtype=bool) & bool(track.drs_zones)
+    np.testing.assert_array_equal(track.in_drs_zone(s), inside)
+    env = FormulaDrivingEnv(track)
+    dynamics = BatchSpaEnv(track, env.parameters, env.road, 1).dynamics
+    np.testing.assert_array_equal(dynamics.wing_open(s, 0 * s), inside)
+    assert not dynamics.wing_open(s, 0 * s - 0.1).any()
+    # A plan is only valid for the wing states it was certified with.
+    other = copy(track)
+    other.drs_zones = () if track.drs_zones else ((0.0, 50.0),)
+    with pytest.raises(ValueError, match="racing plan"):
+        FormulaDrivingEnv(other, racing_plan=plan)
 
 
 def test_limit_controller_drives_the_optimized_plan(track, plan):

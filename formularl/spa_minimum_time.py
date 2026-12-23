@@ -33,8 +33,8 @@ from formularl.spa_racing_plan import (
 )
 from formularl.spa_speed_profile import (
     MAX_SPEED_GRID_MPS,
-    SlipDragEnvelope,
     solve_profile,
+    track_envelope,
 )
 
 FORCE_SCALE_N = 1e4
@@ -60,9 +60,10 @@ class MinimumTimeSettings:
 
 
 class _Problem:
-    def __init__(self, grid, parameters, road, fraction, settings):
+    def __init__(self, track, grid, parameters, road, fraction, settings):
         self.grid, self.parameters, self.road = grid, parameters, road
         self.fraction, self.settings = fraction, settings
+        self.envelope = track_envelope(track)
         self.count = len(grid.station)
         ones = np.ones(self.count)
         index = np.arange(self.count)
@@ -87,7 +88,7 @@ class _Problem:
             self.grid.station, offsets[0], np.empty(0), *self.grid.geometry(*offsets)
         )
         length = line.metric * self.grid.station[1]
-        envelope = SlipDragEnvelope(line, w, self.parameters, self.road)
+        envelope = self.envelope(line, w, self.parameters, self.road)
         front, rear, _, demand = envelope.evaluate(dw / (2 * length))
         limits = np.array(
             (
@@ -205,7 +206,7 @@ def optimize_line(
         len(coefficients),
         footprint,
     )
-    problem = _Problem(grid, parameters, road, fraction, settings)
+    problem = _Problem(track, grid, parameters, road, fraction, settings)
     line = grid.line(coefficients)
     start = solve_profile(
         line,
@@ -215,7 +216,7 @@ def optimize_line(
         None,
         1.0,
         local=True,
-        envelope_type=SlipDragEnvelope,
+        envelope_type=track_envelope(track),
     )
     w = np.interp(
         grid.station,
@@ -301,7 +302,7 @@ def minimum_time_plan(
             None,
             planner.speed_step_mps,
             local=True,
-            envelope_type=SlipDragEnvelope,
+            envelope_type=track_envelope(track),
         )
         geometry = geometry_report(fine, audit_line, footprint)
         geometry.update(seam_report(seam.line(coefficients)))

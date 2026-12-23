@@ -214,6 +214,14 @@ configuration. The first command reproduces the comparison of both profiles.
 & $python -m scripts.evaluate_agent --checkpoint outputs/limit/cornering/policy/checkpoints/distilled --scenarios configs/training/spa_limit_independent.toml --output-dir outputs/limit/cornering/policy-independent
 ```
 
+`--drs` opens the rear wing in the measured zones. A plan is valid only for the
+wing states it was made with, and the checkpoint records the setting.
+
+```powershell
+& $python -m scripts.limit_driver plan --drs --config configs/training/spa_cornering.toml --output-dir outputs/limit/drs/plan
+& $python -m scripts.limit_driver distill --drs --config configs/training/spa_cornering.toml --spa-plan outputs/limit/drs/plan/tyre-95/plan.npz --device cuda --output-dir outputs/limit/drs/distilled
+```
+
 The measured plan for the calibrated car has SHA-256
 `00036d9da3e2f99facca996f226c6c3313ccb15b1e4fc8b897c5ac85be3c444d`.
 

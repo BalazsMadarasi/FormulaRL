@@ -188,9 +188,21 @@ class BatchDynamics:
             * relative ** (1 - tyre.load_sensitivity)
         )
 
-    def rates(self, state: Array, pedal: Array, height) -> tuple[Array, Forces]:
+    def wing_open(self, station: Array, pedal: Array) -> Array:
+        """DRS state for one decision: open in a zone unless braking."""
+        if not self.track.drs_zones:
+            return np.zeros(len(station), dtype=bool)
+        return self.track.in_drs_zone(station) & (pedal >= 0)
+
+    def rates(
+        self, state: Array, pedal: Array, height, wing: Array
+    ) -> tuple[Array, Forces]:
         """Time derivatives, excluding the prescribed steering slew."""
         p = self.parameters
+        drag_area, downforce_area, front_fraction = (
+            np.where(wing, getattr(p.aero_open, name), getattr(p.aero_closed, name))
+            for name in ("drag_area_m2", "downforce_area_m2", "front_fraction")
+        )
         g = STANDARD_GRAVITY_M_S2
         heading, u, v, r, steer = state[2:7]
         zx, zy, zxx, zxy, zyy = height
@@ -210,11 +222,11 @@ class BatchDynamics:
         speed_sq = u * u + v * v
         speed = np.sqrt(speed_sq)
         q = 0.5 * self.road.air_density_kg_m3 * speed_sq
-        downforce = q * p.aero_closed.downforce_area_m2
+        downforce = q * downforce_area
         weight = p.mass_kg * inward
         total = weight + downforce
         rolling = p.rolling_resistance_coefficient * np.maximum(total, 0.0)
-        resist = (rolling + q * p.aero_closed.drag_area_m2) / speed
+        resist = (rolling + q * drag_area) / speed
 
         cs, sn = np.cos(steer), np.sin(steer)
         front_v = v + p.front_axle_distance_m * r
@@ -228,9 +240,7 @@ class BatchDynamics:
         front_request = brake * p.front_brake_fraction
         rear_request = brake - front_request + np.maximum(pedal, 0.0) * drive
         rolling_x = -rolling * u / speed
-        front_static = (
-            p.static_front_fraction * weight + p.aero_closed.front_fraction * downforce
-        )
+        front_static = p.static_front_fraction * weight + front_fraction * downforce
         transfer = p.cg_height_m / p.wheelbase_m
 
         def tyre(spec, load, slip, request):
@@ -278,9 +288,7 @@ class BatchDynamics:
             exact = contact_forces(
                 p,
                 self.road,
-                AeroForces(
-                    0.0, downforce[i], p.aero_closed.front_fraction * downforce[i]
-                ),
+                AeroForces(0.0, downforce[i], front_fraction[i] * downforce[i]),
                 inward[i],
                 steer[i],
                 front_slip[i],
@@ -315,7 +323,7 @@ class BatchDynamics:
             valid,
         )
 
-    def _rk4(self, state, pedal, point, target, rate, start, h, first=None):
+    def _rk4(self, state, pedal, point, target, rate, start, h, wing, first=None):
         """One RK4 interval on the exact steering path from ``state``."""
         steer0 = state[6]
         direction = np.sign(target - steer0)
@@ -330,11 +338,11 @@ class BatchDynamics:
             trial = state + delta * derivative
             trial[6] = steering(start + delta)
             local = self.project(trial[0], trial[1], point.station)
-            rates, forces = self.rates(trial, pedal, local.height)
+            rates, forces = self.rates(trial, pedal, local.height, wing)
             return trial, local, rates, forces, local.valid & forces.valid
 
         if first is None:
-            first = self.rates(state, pedal, point.height)
+            first = self.rates(state, pedal, point.height, wing)
         k1, forces = first
         valid = forces.valid.copy()
         _, _, k2, _, ok = stage(k1, h / 2)
@@ -346,13 +354,13 @@ class BatchDynamics:
         end, local, rates, forces, ok = stage((k1 + 2 * k2 + 2 * k3 + k4) / 6, h)
         return end, local, (rates, forces), valid & ok
 
-    def step(self, state, pedal, target, point, dt=PHYSICS_DT_S, first=None):
+    def step(self, state, pedal, target, point, wing, dt=PHYSICS_DT_S, first=None):
         """Advance one physics substep. Invalid cars must be discarded by the caller."""
         rate = self.parameters.max_steering_rate_rad_s
         slew = np.abs(target - state[6]) / rate
         h = np.where((slew > 0) & (slew < dt), slew, dt)
         end, local, last, valid = self._rk4(
-            state, pedal, point, target, rate, 0.0, h, first
+            state, pedal, point, target, rate, 0.0, h, wing, first
         )
         split = np.flatnonzero(h < dt)
         if len(split):
@@ -373,6 +381,7 @@ class BatchDynamics:
                 rate,
                 0.0,
                 dt - h[split],
+                wing[split],
                 start,
             )
             end[:, split] = end2
@@ -601,6 +610,7 @@ class BatchSpaEnv(VecEnv):
         action = np.asarray(actions, dtype=np.float64).T
         target = action[0] * self.parameters.max_steering_angle_rad
         pedal = action[1]
+        wing = self.dynamics.wing_open(self.point.station, pedal)
         outcome = np.zeros(self.num_envs, dtype=np.int64)
         finish = np.full(self.num_envs, np.nan)
         begin = self.progress.copy()
@@ -612,7 +622,7 @@ class BatchSpaEnv(VecEnv):
             for _ in range(SUBSTEPS):
                 live = outcome == RUNNING
                 end, point, last, valid = self.dynamics.step(
-                    self.state, pedal, target, self.point, first=first
+                    self.state, pedal, target, self.point, wing, first=first
                 )
                 failed = live & ~(valid & np.isfinite(end).all(axis=0))
                 outcome[failed] = DOMAIN

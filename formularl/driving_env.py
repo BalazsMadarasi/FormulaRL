@@ -1,5 +1,6 @@
 """Gymnasium environment for closed-circuit driving."""
 
+from dataclasses import replace
 from math import atan2, cos, hypot, isclose, isfinite, sin
 from pathlib import Path
 from sysconfig import get_path
@@ -526,6 +527,12 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         if not self._active:
             raise gym.error.ResetNeeded("Reset before stepping a new driving episode.")
         control = self.control_for(action)
+        if (
+            getattr(self.track, "drs_zones", ())
+            and control.brake == 0
+            and self.track.in_drs_zone(self._position.frame.station_m)
+        ):
+            control = replace(control, drs_open=True)
         # A partial integration that raises cannot be resumed as a valid transition.
         self._active = False
         start_time, start_progress = self._elapsed_s, self._progress_m

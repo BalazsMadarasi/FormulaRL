@@ -18,6 +18,8 @@ from formularl.analytical_track import (
 
 DEFAULT_SPA_GEOMETRY = Path("outputs/spa_simulation/spa_v1.npz")
 GEOMETRY_VERSION = 1
+# Median stations where six 2025 qualifying laps opened and closed the rear wing.
+SPA_DRS_ZONES_M = ((1604.5, 2294.0), (6815.0, 263.0))
 BOUNDARY_SOURCES = ("nominal", "paint", "interpolation", "nominal_transition")
 BANK_SOURCES = ("zero_assumption", "historical_informed", "taper")
 
@@ -99,6 +101,8 @@ class SpaTrack:
         self.max_curvature_inv_m = float(manifest["max_projection_curvature_inv_m"])
         self.min_station_metric = float(manifest["min_centerline_station_metric"])
         self.historical_bank = historical_bank
+        # Opening and closing stations. Without zones the wing stays closed.
+        self.drs_zones: tuple[tuple[float, float], ...] = ()
         xyz = arrays["xyz_coefficients"]
         profiles = arrays["profile_coefficients"]
         self._count = len(xyz)
@@ -252,6 +256,16 @@ class SpaTrack:
             BOUNDARY_SOURCES[boundary],
             bool(conflict),
             BANK_SOURCES[bank if self.historical_bank else 0],
+        )
+
+    def in_drs_zone(self, station_m):
+        """Whether the wing may open at one station or an array of them."""
+        return np.any(
+            [
+                np.mod(station_m - a, self.length_m) < (b - a) % self.length_m
+                for a, b in self.drs_zones
+            ],
+            axis=0,
         )
 
     def lookahead_curvatures(

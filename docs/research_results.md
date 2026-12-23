@@ -113,10 +113,34 @@ this car and 113.642 s on the calibrated one.
 
 The smallest clearance of the policy on independent laps was 1.65 m. A 2.5 ms
 physics step changes its lap time by less than 0.1 ms. Real qualifying laps
-integrate to about 100.9 s and use DRS, which stays closed in the simulator.
+integrate to about 100.9 s and use DRS, which stays closed in this comparison.
 A 98% plan certifies at 102.183 s, but the controller then completes 7/10 laps at
 97% grip and none at 94%, so the 95% plan is kept.
 Compare drivers within one profile only.
+
+## Opening the rear wing
+
+With `drs = true` the wing opens in the two zones where the calibration laps
+opened it, 1604.5 to 2294 m and 6815 to 263 m through the start line. Braking
+closes it. The planner, controller and both simulators share this rule. It is off
+by default, and the closed-wing policy still reproduces its flying lap exactly.
+
+| Same car, 95% tyre use | Wing closed | DRS |
+| --- | ---: | ---: |
+| Certified flying lap (s) | 103.280 | 102.858 |
+| Policy, finish line to finish line (s) | 103.418 | 102.988 |
+| Policy, development median (s) | 105.551 | 105.151 |
+| Policy, independent median (s) | 105.509 | 105.135 |
+
+The DRS policy completed 26/26 development, 64/64 recovery and 40/40 independent
+cases, and 10/10 laps at 94% grip. The controller that taught it completed only
+8/10 at 94%, against 10/10 with the wing closed.
+
+The plan gains 0.31 s on Kemmel and 0.10 s on the main straight. Its speed late in
+each zone is within about 2 km/h of the median qualifying lap (334 against 336 on
+Kemmel). Most of the remaining 1.9 s to that lap is elsewhere: 0.52 s just after
+Raidillon, which the car takes at 270 km/h against 304 measured, 0.47 s from La
+Source to Raidillon and 0.38 s from 4300 to 5300 m.
 
 ## What the simulator supports
 

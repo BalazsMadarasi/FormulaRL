@@ -114,10 +114,13 @@ def main() -> None:
     for command in (plan, drive, learn):
         command.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
         command.add_argument("--output-dir", type=Path, required=True)
+        command.add_argument("--drs", action="store_true", help="Open the rear wing")
     for command in (drive, learn):
         command.add_argument("--spa-plan", type=Path)
     args = parser.parse_args()
     config = load_config(args.config)
+    if args.drs:
+        config = replace(config, drs=True)
     if args.command == "plan":
         with make_driving_env(
             replace(

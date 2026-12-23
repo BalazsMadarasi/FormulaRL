@@ -1,6 +1,7 @@
 """Quasi-steady axle-constrained speed profiles for periodic Spa trajectories."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from math import ceil, sqrt
 
 import numpy as np
@@ -130,6 +131,27 @@ class SlipDragEnvelope(ForceEnvelope):
             p.rear_tyre, rear_load, demand - front_x, 1 - p.static_front_fraction
         )
         return front, rear, np.minimum(front_load, rear_load), demand
+
+
+class DrsEnvelope(SlipDragEnvelope):
+    """Open the rear wing inside the track's zones unless the car is braking."""
+
+    def __init__(self, line, w, parameters, road, *, track):
+        super().__init__(line, w, parameters, road)
+        self.zone = track.in_drs_zone(line.station)
+        opened = replace(parameters, aero_closed=parameters.aero_open)
+        self.opened = SlipDragEnvelope(line, w, opened, road)
+
+    def evaluate(self, acceleration):
+        closed = super().evaluate(acceleration)
+        opened = self.opened.evaluate(acceleration)
+        use = self.zone & (opened[3] >= 0)
+        return tuple(np.where(use, a, b) for a, b in zip(opened, closed, strict=True))
+
+
+def track_envelope(track):
+    """The planning envelope for the wing states that ``track`` allows."""
+    return partial(DrsEnvelope, track=track) if track.drs_zones else SlipDragEnvelope
 
 
 @dataclass(frozen=True)

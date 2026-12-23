@@ -77,6 +77,8 @@ class TrainingConfig:
     time_limit_s: float | None = None
     spa_geometry_path: str | None = None
     spa_plan_path: str | None = None
+    # Open the rear wing in the DRS zones measured in qualifying.
+    drs: bool = False
     start_station_m: float = 0.0
     randomize_start_station: bool = False
     # Read historical moving-start checkpoints for evaluation only.
@@ -139,10 +141,13 @@ class TrainingConfig:
             self.evaluation_randomize,
             self.deterministic,
             self.sentry,
+            self.drs,
             self.sac.save_replay_buffer,
         ):
             if type(value) is not bool:
                 raise ValueError("Training switches must be booleans.")
+        if self.drs and self.circuit != "spa":
+            raise ValueError("DRS zones exist only for circuit='spa'.")
         if self.time_limit_s is None:
             object.__setattr__(
                 self, "time_limit_s", 300.0 if self.circuit == "spa" else 45.0
@@ -391,9 +396,11 @@ def make_driving_env(
     config: TrainingConfig, *, evaluation: bool = False
 ) -> FormulaDrivingEnv:
     if config.circuit == "spa":
-        from formularl.spa_track import SpaTrack
+        from formularl.spa_track import SPA_DRS_ZONES_M, SpaTrack
 
         track = SpaTrack.load(spa_geometry_path(config))
+        if config.drs:
+            track.drs_zones = SPA_DRS_ZONES_M
     else:
         track = (
             AnalyticalTrack.circle()

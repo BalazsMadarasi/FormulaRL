@@ -16,7 +16,7 @@ from formularl.batch_env import BatchDynamics, RoadPoint
 from formularl.driving_env import SUBSTEPS
 from formularl.spa_racing_line import LineSamples
 from formularl.spa_racing_plan import RacingPlan
-from formularl.spa_speed_profile import SlipDragEnvelope
+from formularl.spa_speed_profile import track_envelope
 from formularl.vehicle_dynamics import MIN_DYNAMIC_SPEED_MPS
 
 Array = np.ndarray
@@ -141,7 +141,7 @@ class LimitController:
             curvature,
             bend,
         )
-        envelope = SlipDragEnvelope(
+        envelope = track_envelope(self.dynamics.track)(
             line, speed**2, self.dynamics.parameters, self.dynamics.road
         )
         low, high = np.zeros_like(speed), np.full_like(speed, 40.0)
@@ -158,13 +158,15 @@ class LimitController:
         self, z, x, y, heading, speed, yaw, yaw_rate, acceleration, point
     ) -> Array:
         """Newton solve for motion along the line at the requested accelerations."""
+        # Fixed within one solve, so the residual stays continuous in the pedal.
+        wing = self.dynamics.wing_open(point.station, z[3])
         side = self._line(np.repeat(self.station, len(LEVELS)))[2] * speed**2
 
         def residual(z):
             v = np.clip(z[0], -0.4 * speed, 0.4 * speed)
             u = np.sqrt(speed**2 - v**2)
             state = np.stack((x, y, heading + z[1], u, v, yaw, z[2]))
-            rates, _ = self.dynamics.rates(state, z[3], point.height)
+            rates, _ = self.dynamics.rates(state, z[3], point.height, wing)
             return np.stack(
                 (
                     100 * _wrap(np.arctan2(rates[1], rates[0]) - heading),
@@ -283,10 +285,11 @@ class LimitController:
         )
         point = dyn.project(x, y, station)
         begin = point.station
+        wing = dyn.wing_open(begin, pedal)
         first = None
         for _ in range(SUBSTEPS):
             state, point, first, _ = dyn.step(
-                state, pedal, trim[:, 3] + error[:, 5], point, first=first
+                state, pedal, trim[:, 3] + error[:, 5], point, wing, first=first
             )
         reference = self._lookup(self.trim, point.station, level)
         result = self._errors(state, point, reference)
@@ -345,7 +348,9 @@ class LimitController:
     def _within_peak(self, state, point, steering) -> Array:
         """Limit front slip to the angle beyond which the tyre gives no more force."""
         p, dyn = self.dynamics.parameters, self.dynamics
-        _, forces = dyn.rates(state, np.zeros_like(state[3]), point.height)
+        free = np.zeros_like(state[3])
+        wing = dyn.wing_open(point.station, free)
+        _, forces = dyn.rates(state, free, point.height, wing)
         travel = np.arctan2(state[4] + p.front_axle_distance_m * state[5], state[3])
         peak = dyn._peak(p.front_tyre, forces.front_load)
         slip = PEAK_SLIP * peak / p.front_tyre.cornering_stiffness_n_per_rad
@@ -361,9 +366,17 @@ class LimitController:
         )
 
         # Coasting forces at the present state give the speed-hold demand.
-        rates, forces = dyn.rates(state, np.zeros_like(speed), point.height)
-        coast = (state[3] * rates[3] + state[4] * rates[4]) / speed
-        demand = p.mass_kg * (acceleration - coast)
+        free = np.zeros_like(speed)
+        wing = dyn.wing_open(point.station, free)
+        while True:
+            rates, forces = dyn.rates(state, free, point.height, wing)
+            coast = (state[3] * rates[3] + state[4] * rates[4]) / speed
+            demand = p.mass_kg * (acceleration - coast)
+            closing = wing & (demand < 0)
+            if not closing.any():
+                break
+            # Braking closes the wing, so budget with the loads that follow.
+            wing = wing & ~closing
         drive = np.minimum(p.max_drive_force_n, p.max_wheel_power_w / speed)
         # Cornering force each axle uses now. It has priority over the pedal.
         axles = (
