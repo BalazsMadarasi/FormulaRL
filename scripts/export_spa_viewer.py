@@ -14,7 +14,7 @@ from formularl.spa_track import BOUNDARY_SOURCES, DEFAULT_SPA_GEOMETRY, SpaTrack
 
 OUTPUT = Path("viewer/public/data")
 SCENE_SOURCES = Path("cache/independent/spa")
-DEFAULT_REPLAY = Path("outputs/limit/drs/policy/flying-lap/seed_1.csv")
+DEFAULT_REPLAY = Path("outputs/limit/climb/policy/flying-lap/seed_1.csv")
 FINISH_LINE_STATION_M = 6922.4  # Painted line, 26 m before station 0.
 DTM = SCENE_SOURCES
 HISTORICAL = Path("outputs/independent/spa/lidar/surface/geometry.csv")

@@ -19,7 +19,7 @@ The exporter writes road meshes, terrain, the selected replay, a mipmapped aeria
 The page shows a flying lap between two crossings of the finish line. The exporter rejects a Spa lap that starts elsewhere. The first command records the default lap with the learned policy for the corrected car with DRS. Pass another trajectory with `--replay` and reload the page.
 
 ```powershell
-& .\.venv\Scripts\python.exe -m scripts.evaluate_agent --checkpoint outputs/limit/drs/distilled/checkpoints/distilled --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/drs/policy/flying-lap
+& .\.venv\Scripts\python.exe -m scripts.evaluate_agent --checkpoint outputs/limit/climb/distilled/checkpoints/distilled --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/climb/policy/flying-lap
 & .\.venv\Scripts\python.exe -m scripts.export_spa_viewer
 ```
 
