@@ -1,0 +1,234 @@
+# Reproducibility
+
+Run commands from the repository root in PowerShell with Python 3.11 or later.
+Use a fresh checkout for regeneration. Several preparation commands use fixed
+local destinations. Never regenerate over frozen inputs or previous evaluations.
+
+```powershell
+python -m venv .venv
+$python = '.\.venv\Scripts\python.exe'
+& $python -m pip install -e ".[dev,geo,rl]"
+& $python -m pip check
+& $python -m ruff check formularl scripts tests
+& $python -m ruff format --check formularl scripts tests
+& $python -m pytest -q -k "not test_ppo_normalization_checkpoint_and_resume and not test_fresh_ppo_actor_initialization_keeps_observation_transform"
+```
+
+The two excluded integration tests perform PPO updates. Run the full suite
+with `& $python -m pytest -q` when training is appropriate. The analytical
+example in the [README](../README.md) does not require the geographic extras.
+
+## Telemetry and frozen reference
+
+The 2024 qualifying data came through FastF1. Uncached sessions may require
+an F1 TV subscription and interactive [FastF1 authentication](https://github.com/theOehrly/Fast-F1/blob/main/docs/api_reference/accounts_auth.rst).
+Use `--offline` on dataset preparation with a populated local cache.
+
+```powershell
+& $python -m scripts.prepare_dataset
+& $python -m scripts.prepare_reconstruction
+& $python -m scripts.reconstruct_baselines
+& $python -m scripts.reconstruction_experiments coarse --workers 3
+& $python -m scripts.reconstruction_experiments refine --anchor k12_h128_z2048 --workers 3
+& $python -m scripts.reconstruction_experiments sensitivity --anchor k12_h128_z2048_balance --workers 3
+```
+
+Freeze the reconstruction-only rationale before opening withheld positions.
+The original decision text is preserved between the selection markers in
+[track reconstruction](track_reconstruction.md#selection-before-validation).
+For a fresh study use your own decision based only on the training folds.
+
+```powershell
+$rationale = Read-Host "Path to the reconstruction-only rationale"
+& $python -m scripts.export_reconstruction freeze --candidate k12_h128_z2048_balance --rationale-file $rationale
+& $python -m scripts.export_reconstruction held-out
+& $python -m scripts.plot_reconstruction
+```
+
+The fitted trajectory is `outputs/reconstruction/final/reference_path.json`.
+Keep the frozen manifest and held-out evidence alongside it.
+
+## Reproduce the local Spa analysis
+
+Use the repository root. The acquisition AOI is 5.958°–5.979° E
+and 50.426°–50.448° N. Source files stay in the ignored
+`cache/independent/spa`. Derived analysis stays in `outputs/independent/spa`.
+The commands assume the prepared and frozen artifacts described in the
+[reconstruction report](track_reconstruction.md) are present. On other
+platforms use the corresponding virtual environment executable.
+
+```powershell
+$spaPython = '.\.venv\Scripts\python.exe'
+& $spaPython -m scripts.acquire_spa_spw
+& $spaPython -m scripts.acquire_spa_osm
+& $spaPython -m scripts.acquire_spa_dtm
+& $spaPython -m scripts.acquire_spa_historical_ortho
+```
+
+The acquisition commands reuse valid manifest entries and need network
+access for missing files. The DTM downloader fetches only intersecting
+blocks from four pinned COG archive members. Preserve the current OSM
+cache when reproducing the recorded result. The public current relation
+can change. The archived Overpass query requests 29 July 2024 at 00:00 UTC.
+Official elevation pixels depend on the exact registration coordinates.
+
+```powershell
+& $spaPython -m scripts.register_reference
+& $spaPython -m scripts.register_reference --osm cache/independent/spa/osm_relation_284560_2024-07-29.osm --output outputs/independent/spa/registration_osm_2024
+& $spaPython -m scripts.sample_spa_relief
+& $spaPython -m scripts.verify_spa_sources
+```
+
+The remaining computations run offline.
+
+```powershell
+$spaDtm = Get-ChildItem cache/independent/spa -Filter 'spw_dtm_*.tif' | Sort-Object Name | ForEach-Object FullName
+$spaOrtho2022 = Get-ChildItem cache/independent/spa -Filter 'orthophoto_2022_map_*.tif' | Sort-Object Name | ForEach-Object FullName
+& $spaPython -m scripts.spa_length_audit
+& $spaPython -m scripts.inspect_spa_ortho --section 985 1095 --section 1280 1420 --section 2900 3030 --section 3680 3970 --section 4620 4730 --section 4920 5030 --section 5400 5530 --section 6150 6260 --section 6800 6935 --section 6920 7120 --offset-m 22
+& $spaPython -m scripts.inspect_spa_ortho --images $spaOrtho2022 --title 'SPW orthophoto, 18 April 2022' --section 990 1076 --section 1280 1420 --section 3725 3870 --section 4920 5030 --section 6840 6960 --output outputs/independent/spa/orthophoto_2022
+& $spaPython -m scripts.reconstruct_spa_boundaries
+& $spaPython -m scripts.audit_spa_boundary_conflict
+& $spaPython -m scripts.compare_spa_elevation --dtm $spaDtm
+& $spaPython -m scripts.compare_spa_relief_points
+& $spaPython -m scripts.estimate_spa_historical_surface
+& $spaPython -m scripts.plot_spa_coverage
+```
+
+## Manual source acquisition
+
+1. Select **Téléchargement personnalisé** on the source's catalogue
+   download tab. Supply the AOI above, Lambert 2008 (EPSG:3812), and
+   LAS/LAZ for point data or GeoTIFF for height data. The portal sends the
+   subset link by email. Save the original metadata and confirm that the
+   heights are in DNG/Ostend. The tested provincial archive endpoint
+   returned a full-file response to a range request. The Mapterhorn mirror supplies the bounded
+   historical DTM clips used here. [SPW download workflow](https://geoportail.wallonie.be/telecharger) ·
+   [LAZ source](https://geoportail.wallonie.be/catalogue/ab14b035-c9b0-4c79-a2b6-36811fca96a1.html) ·
+   [DSM source](https://geoportail.wallonie.be/catalogue/5a4c28fe-d30c-493e-861e-a80ebc703b64.html) ·
+   [Original RGB/NIR imagery](https://geoportail.wallonie.be/catalogue/a12b5915-e56e-4827-8e4c-1f774934a2b1.html)
+2. The 50 m buffer of the provisionally registered lap intersects the
+   following 15 LAZ tiles in `20kmN62E76`, about 488.14 MB by index.
+   Use prefix `LIDAR_2021_2022_500m` and suffix `.laz` on each combination.
+   All 24 AOI-intersecting tile footprints are in `lidar_tile_index.json`.
+
+   | Northing index | Easting index |
+   | --- | --- |
+   | `N6250` | `E7630`, `E7635`, `E7640` |
+   | `N6255` | `E7625`, `E7630`, `E7635`, `E7640` |
+   | `N6260` | `E7630`, `E7635`, `E7640` |
+   | `N6265` | `E7630`, `E7635`, `E7640` |
+   | `N6270` | `E7630`, `E7635` |
+
+Keep the original SPW delivery in `cache/independent/spa/lidar/` and the
+tile index in its parent. Retain the delivery terms, original archive and
+extracted metadata. Match the order bounds and checksums in the
+[track source inventory](track_reconstruction.md#source-inventory-and-coverage).
+For the historical deck and simulation build use the following order.
+
+```powershell
+& $spaPython -m scripts.inventory_spa_lidar
+& $spaPython -m scripts.extract_spa_lidar_pavement
+& $spaPython -m scripts.reconstruct_spa_lidar_surface
+& $spaPython -m scripts.reconstruct_spa_boundaries --additional-picks configs/spa_september_boundary_extension.json --output outputs/independent/spa/lidar/september_boundaries
+& $spaPython -m scripts.validate_spa_lidar
+& $spaPython -m scripts.build_spa_simulation --output outputs/spa_simulation/spa_v1.npz
+& $spaPython -m scripts.validate_spa_simulation --geometry outputs/spa_simulation/spa_v1.npz --output-dir outputs/spa_simulation/validation
+```
+
+Validation runs numerical trajectories and can take time. The [viewer](../viewer/README.md)
+uses the default validation CSV and the geometry manifest.
+
+## Calibration
+
+Run from the FormulaRL checkout with the existing virtual
+environment and cached OpenF1 replies. Use fresh destinations for the
+dataset and experiment. The freeze publishes its selected candidate name
+and files. The exported Spa profile is byte-identical to the selected
+freeze file. Omitting `--offline` allows the compiler to acquire only
+missing public replies.
+
+```powershell
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+$env:MKL_NUM_THREADS = '1'
+.\.venv\Scripts\python.exe -m scripts.prepare_calibration --source openf1 --offline --output outputs/calibration/reproduce_dataset
+.\.venv\Scripts\python.exe -m scripts.calibrate_vehicle fit --dataset outputs/calibration/reproduce_dataset --output outputs/calibration/reproduce_fit
+.\.venv\Scripts\python.exe -m scripts.validate_vehicle_dynamics --config outputs/calibration/reproduce_fit/power_shared_drag.toml --output outputs/calibration/reproduce_analytical
+.\.venv\Scripts\python.exe -m scripts.calibrate_vehicle evaluate --dataset outputs/calibration/reproduce_dataset --output outputs/calibration/reproduce_fit
+.\.venv\Scripts\python.exe -m scripts.plot_vehicle_calibration --experiment outputs/calibration/reproduce_fit --output outputs/calibration/reproduce_figures
+```
+
+## Selected learned checkpoint
+
+Under `outputs/training/`, the original actor came from
+`milestone11a-experimental/bc-dagger-round2/checkpoints/bc-best-epoch-901`.
+Use the [low learning rate configuration](../configs/training/spa_milestone11b_ppo_low_lr.toml)
+with the resolved run metadata. Its default 262,144 steps alone cannot
+reproduce the selected policy. The cumulative targets were 2M, 10M and 20M.
+
+| Run under `milestone11b/` | Checkpoint under `checkpoints/` | Role |
+| --- | --- | --- |
+| `ppo-plan-low-lr-2m` | `final-000002000896` | First resume parent |
+| `ppo-plan-low-lr-10m` | `final-000010000384` | Second resume parent |
+| `ppo-plan-low-lr-20m` | `periodic-000012976128` | Retained development selection |
+
+Keep the full bundles, run metadata, episode histories and corresponding
+`development/periodic-000012976128` evaluation. The original observation
+transform is frozen. Verify the three selected bundle files against
+[the E.1 pins](../configs/experiments/spa_milestone13e1_transfer.toml).
+Load only trusted local checkpoints. To evaluate the selected policy on
+development cases, use a fresh destination.
+
+```powershell
+$run = 'outputs/training/milestone11b/ppo-plan-low-lr-20m'
+& $python -m scripts.evaluate_agent --checkpoint "$run/checkpoints/periodic-000012976128" --device cpu --scenarios configs/training/spa_milestone10b_development.toml --output-dir outputs/training/selected-recheck
+```
+
+## Numerical references and receipts
+
+Under `outputs/training/experiments/` the plan files are in each run's
+`profile/unpaced/` directory, with a plan manifest and expert settings.
+
+| Run | SHA-256 of `plan.npz` |
+| --- | --- |
+| `m10b-braking` | `2709cfb811c5c2190f2b929c152be6421abbcb7c09df6ad687f4d6fca17319fc` |
+| `m13c-acceleration` | `7e35a41623d1a12595657c2629015ac59290c5f116b77867751002641822e16a` |
+
+The M10B racing-line, expert-gate, longitudinal and braking runs supply
+the historical controls. M13B depends on the braking run, M13C on M13B,
+and M13D on M13C. The [teacher record](../configs/experiments/spa_milestone13d_development_teacher.json)
+binds the M13D controller, settings, geometry, two reports and eight receipts.
+Dry runs check pins and print commands without executing a scenario.
+
+```powershell
+& $python -m scripts.run_experiment configs/experiments/spa_milestone13d_stability.toml --dry-run
+& $python -m scripts.run_experiment configs/experiments/spa_milestone13e1_transfer.toml --dry-run
+```
+
+To repeat a numerical comparison with its pinned controls present, replace
+`--dry-run` with `--output-dir` and a fresh path. Reserve its `-repeat` sibling
+as well. Compare plan hashes, outcomes and times within 1 ms. Historical
+receipts include absolute paths, exact bytes, source hashes and package
+versions. A relocated checkout or different line endings can prevent reuse.
+Preserve the evidence and use fresh destinations for new runs.
+
+The M13D record names revision `c9eeb9d`. Neither that revision nor the final
+M13 source snapshot contains the exact intermediate evaluator, longitudinal
+analysis script and runner from its screen receipt. The verified controller
+and results remain available. Exact historical source replay is incomplete.
+
+## Protocol boundaries
+
+M7, M8 and M9 reserved results are historical. The M9 qualification was
+consumed. The M10B pace-280 selection is blocked and its selected-independent
+recipe also has historical source mismatches. Leave the independent protocol
+untouched. No numerical or learned development result authorizes its use.
+
+The first E.1 run ended at the original screen. The current diagnostic recipe
+uses that archived evidence and has a different hash from the first invocation.
+For the bounded recovery comparison retain `m13-recovery-generalization/development.toml`
+and all four evaluation directories. The archived screen arguments with that
+scenario file and separate destinations define the comparison. The protocol is
+diagnostic only. The rejected corrective fits and PPO continuations require
+the historical source snapshot to reproduce training.

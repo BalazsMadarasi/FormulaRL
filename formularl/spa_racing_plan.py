@@ -272,7 +272,16 @@ def _audited_profile(
 
 
 def reprofile_plans(
-    track, parameters, road, limits, source_path, ceilings, output, *, braking_mps2=None
+    track,
+    parameters,
+    road,
+    limits,
+    source_path,
+    ceilings,
+    output,
+    *,
+    braking_mps2=None,
+    acceleration_mps2=None,
 ):
     """Recompute speed envelopes on an already certified, unchanged spline."""
     source = RacingPlan.load(source_path)
@@ -282,6 +291,8 @@ def reprofile_plans(
     )
     if braking_mps2 is not None:
         limits = replace(limits, braking_mps2=braking_mps2)
+    if acceleration_mps2 is not None:
+        limits = replace(limits, acceleration_mps2=acceleration_mps2)
     settings = PlannerSettings(**source.metadata["settings"])
     footprint = Footprint(**source.metadata["footprint"])
     with np.load(source_path, allow_pickle=False) as archive:

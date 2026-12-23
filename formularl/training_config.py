@@ -1,12 +1,14 @@
 """Typed configuration and Gymnasium environment construction for RL runs."""
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import file_digest
 from math import isfinite
 from pathlib import Path
 from sysconfig import get_path
 from typing import Any, Literal
+
+import numpy as np
 
 from formularl.analytical_track import AnalyticalTrack
 from formularl.driving_env import (
@@ -75,6 +77,8 @@ class TrainingConfig:
     spa_plan_path: str | None = None
     start_station_m: float = 0.0
     randomize_start_station: bool = False
+    # Read historical moving-start checkpoints for evaluation only.
+    moving_start_probability: float = 0.0
     section_length_m: float | None = None
     output_dir: str = "outputs/training/ppo-smoke"
     normalize_observations: bool = False
@@ -145,6 +149,19 @@ class TrainingConfig:
             )
         if not isfinite(self.start_station_m):
             raise ValueError("Start station must be finite.")
+        if not 0 <= self.moving_start_probability <= 1 or (
+            self.moving_start_probability
+            and (
+                self.algorithm != "ppo"
+                or not self.spa_plan_path
+                or not self.randomize_starts
+                or not self.randomize_start_station
+                or self.section_length_m is None
+            )
+        ):
+            raise ValueError(
+                "Moving starts require randomized plan-conditioned PPO sections and a probability in [0,1]."
+            )
         if self.section_length_m is not None and (
             not isfinite(self.section_length_m) or self.section_length_m <= 0
         ):
@@ -263,6 +280,60 @@ def spa_plan_identity(config: TrainingConfig) -> dict[str, str] | None:
         with file.open("rb") as stream:
             identity[key] = file_digest(stream, "sha256").hexdigest()
     return identity
+
+
+def transfer_plan(config, path, normalization, provenance):
+    """Change only the frozen profile after load_policy verifies the source."""
+    from formularl.spa_racing_plan import RacingPlan
+
+    if config.algorithm != "ppo" or config.observation_schema != "spa-plan-v1":
+        raise ValueError("Plan transfer requires a plan-conditioned PPO checkpoint")
+    if (
+        normalization is None
+        or not normalization.norm_obs
+        or normalization.training
+        or normalization.norm_reward
+    ):
+        raise ValueError("Plan transfer requires frozen observation normalization")
+    original = Path(config.spa_plan_path)
+    source = RacingPlan.load(original)
+    target = RacingPlan.load(path)
+    if source.metadata["plan_sha256"] != provenance["racing_plan_sha256"]:
+        raise ValueError("Checkpoint source plan changed")
+    if source.metadata["plan_sha256"] == target.metadata["plan_sha256"]:
+        raise ValueError("Transfer requires a different speed profile")
+    with np.load(original) as a, np.load(path) as b:
+        profile = {
+            "speed_mps",
+            "speed_cap_mps",
+            "segment_acceleration_mps2",
+            "cumulative_time_s",
+        }
+        if set(a.files) != set(b.files) or any(
+            not np.array_equal(a[key], b[key]) for key in set(a.files) - profile
+        ):
+            raise ValueError("Plan transfer requires the identical frozen line")
+    # The environment separately validates the destination against the live
+    # track, banking, vehicle, road and observation/action spaces.
+    for key in (
+        "geometry_sha256",
+        "historical_bank",
+        "vehicle_parameters_sha256",
+        "road_parameters_sha256",
+    ):
+        if source.metadata["context"][key] != target.metadata["context"][key]:
+            raise ValueError(f"Incompatible transfer plan context: {key}")
+    candidate = replace(config, spa_plan_path=str(path))
+    provenance.update(
+        plan_transfer="zero-shot-development",
+        original_racing_plan=str(original.resolve()),
+        original_racing_plan_sha256=source.metadata["plan_sha256"],
+        original_manifest_sha256=spa_plan_identity(config)["manifest_sha256"],
+        racing_plan=str(path.resolve()),
+        racing_plan_sha256=target.metadata["plan_sha256"],
+        racing_plan_manifest_sha256=spa_plan_identity(candidate)["manifest_sha256"],
+    )
+    return candidate
 
 
 def config_from_dict(values: dict[str, Any]) -> TrainingConfig:

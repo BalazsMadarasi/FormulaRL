@@ -41,12 +41,25 @@ from formularl.training_config import (
     spa_geometry_path,
     spa_plan_identity,
 )
+from formularl.training_eval import load_evaluation_protocol, make_spa_controller
 from formularl.vehicle_dynamics import MIN_DYNAMIC_SPEED_MPS
 from scripts.benchmark_driving_env import peak_working_set_mib
 
 DEFAULT_CONFIG = Path("configs/training/spa_initial.toml")
 DIFFICULT_STATIONS_M = (0.0, 900.0, 1900.0, 2873.0, 3870.0, 4900.0, 5850.0, 6700.0)
 Collection = tuple[dict[str, Any], dict[str, np.ndarray]]
+
+
+def excluded_starts():
+    for suffix in ("longitudinal_screen", "development", "independent"):
+        path = ROOT / f"configs/training/spa_milestone10b_{suffix}.toml"
+        yield from load_evaluation_protocol(path)[2]
+
+
+def teacher_limitations(record):
+    if record["status"] == "experimental_unqualified":
+        return ["M13D development only, no independent qualification"]
+    return record["development"]["steering_blockers"]
 
 
 def scenarios(args: argparse.Namespace) -> list[DemonstrationCase]:
@@ -126,6 +139,7 @@ class RolloutWorker:
             raise TypeError("Expert demonstration collection requires Spa geometry.")
         self.controllers: dict[float, SpaController] = {}
         self.traction_reserve = getattr(args, "spa_traction_reserve", False)
+        self.smooth_preview = getattr(args, "smooth_preview", False)
         self.limits = SpaPlanLimits(**args.expert_settings.get("limits", {}))
         self.profile_section_starts = args.profile_section_starts
         self.expert_probability = args.expert_probability
@@ -180,10 +194,11 @@ class RolloutWorker:
     def __call__(self, case: DemonstrationCase) -> Collection:
         ceiling = case.expert_speed_ceiling_mps
         if ceiling not in self.controllers:
-            self.controllers[ceiling] = SpaController(
+            self.controllers[ceiling] = make_spa_controller(
                 self.env.track,
                 self.env.parameters,
                 self.env.road,
+                smooth_preview=self.smooth_preview,
                 speed_ceiling_mps=ceiling,
                 limits=self.limits,
                 racing_plan=self.env.racing_plan,
@@ -379,6 +394,7 @@ def write_dataset(
         if args.scenarios is None
         else {**_fingerprint(args.scenarios), "protocol": args.scenario_protocol},
         "collection_mode": "expert" if args.learner is None else "corrective",
+        **({"smooth_preview": True} if getattr(args, "smooth_preview", False) else {}),
         "expert_action_noise": None
         if args.noise is None
         else {
@@ -614,6 +630,29 @@ def check_teacher(
     from scripts.run_experiment import evaluation_gate
 
     record = json.loads(selection.read_text(encoding="utf-8"))
+    if record.get("status") == "experimental_unqualified":
+        from scripts.run_experiment import read_toml
+
+        pins = read_toml(ROOT / "configs/experiments/spa_milestone13e1_transfer.toml")[
+            "pins"
+        ]
+        if (
+            not experimental
+            or _fingerprint(selection)["sha256"]
+            != pins["configs/experiments/spa_milestone13d_development_teacher.json"]
+        ):
+            raise ValueError("M13D requires the pinned experimental teacher.")
+        plan = Path(record["plan"])
+        if Path(config.spa_plan_path).resolve() != plan.resolve():
+            raise ValueError("M13D requires its frozen racing plan.")
+        for name, expected in record["fingerprints"].items():
+            if _fingerprint(Path(name))["sha256"] != expected:
+                raise ValueError(f"M13D teacher fingerprint differs for {name}.")
+        return (
+            plan.with_name("expert-settings.json"),
+            record["spa_traction_reserve"],
+            {c.seed for c in excluded_starts()},
+        )
     if experimental:
         return _check_experimental_teacher(config, record)
     development, independent = record["development"], record["independent"]
@@ -802,14 +841,13 @@ def main() -> None:
             )
             if args.experimental_teacher:
                 record = json.loads(args.teacher_selection.read_text(encoding="utf-8"))
-                args.teacher_limitations = record["development"]["steering_blockers"]
+                args.teacher_limitations = teacher_limitations(record)
+                args.smooth_preview = record["status"] == "experimental_unqualified"
         elif args.teacher_selection or args.check_teacher or args.experimental_teacher:
             raise ValueError("Teacher readiness requires a Spa plan.")
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.error(str(error))
     if args.scenarios is not None:
-        from formularl.training_eval import load_evaluation_protocol
-
         try:
             (
                 args.scenario_protocol,
@@ -914,10 +952,11 @@ def main() -> None:
         # Construct the teacher to verify the plan context and controller settings.
         worker = RolloutWorker(args)
         with worker.env:
-            SpaController(
+            make_spa_controller(
                 worker.env.track,
                 worker.env.parameters,
                 worker.env.road,
+                smooth_preview=worker.smooth_preview,
                 speed_ceiling_mps=args.expert_settings["speed_ceiling_mps"],
                 limits=worker.limits,
                 racing_plan=worker.env.racing_plan,
@@ -931,6 +970,21 @@ def main() -> None:
         )
         return
     cases = scenarios(args)
+    if getattr(args, "smooth_preview", False):
+        # Exclude reset states even if renamed, reseeded or given a different horizon.
+        fields = (
+            "start_station_m",
+            "speed_mps",
+            "lateral_offset_m",
+            "heading_error_rad",
+        )
+        excluded = {
+            tuple(c.options.get(k, 0) for k in fields) for c in excluded_starts()
+        }
+        if any(
+            tuple(c.reset_options.get(k, 0) for k in fields) in excluded for c in cases
+        ):
+            parser.error("M13D training overlaps a reserved or evaluation reset.")
     if reserved_seeds.intersection(case.seed for case in cases):
         parser.error("Collection seeds overlap the teacher's independent protocol.")
     if not cases:

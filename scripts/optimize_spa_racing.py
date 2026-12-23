@@ -29,8 +29,17 @@ def main():
         type=float,
         help="Override the deceleration pacing limit for fixed-line profiles",
     )
+    parser.add_argument(
+        "--acceleration-mps2", type=float, help="Fixed-line acceleration ceiling"
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
+    if args.acceleration_mps2 is not None and (
+        not args.source_plan or args.braking_mps2 is not None
+    ):
+        parser.error(
+            "Acceleration experiments require a frozen line and unchanged braking"
+        )
     config = load_config(args.config)
     if config.circuit != "spa":
         parser.error("Spa racing plans require a Spa config")
@@ -64,6 +73,7 @@ def main():
                 ceilings,
                 args.output_dir,
                 braking_mps2=args.braking_mps2,
+                acceleration_mps2=args.acceleration_mps2,
             )
         else:
             with args.planner_settings.open("rb") as stream:

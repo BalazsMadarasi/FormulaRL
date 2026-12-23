@@ -30,6 +30,28 @@ LOW_SPEED_STATUSES = frozenset({"unsupported_low_speed", "stopped", "stationary"
 BASELINES = ("random", "controller", "untrained")
 
 
+def make_spa_controller(track, parameters, road, *, smooth_preview=False, **options):
+    """Construct the same numerical teacher for evaluation and replay analysis."""
+    from formularl.spa_controller import SpaController
+
+    controller = SpaController(track, parameters, road, **options)
+    if smooth_preview:
+        from scipy.ndimage import gaussian_filter1d
+
+        plan = controller.racing_plan
+        if plan is None:
+            raise ValueError("Preview smoothing requires a frozen racing plan")
+        # Average only the curvature lookup around the existing preview point.
+        # Exclude the duplicate seam sample. Preserve all live feedback terms.
+        spacing = plan.period / (len(plan.station) - 1)
+        raw = plan.curvature[:-1]
+        smooth = gaussian_filter1d(raw, 4.0 / spacing, mode="wrap")
+        weight = np.clip((np.sqrt(plan.speed_squared[:-1]) - 55) / 10, 0, 1)
+        preview = raw + weight * (smooth - raw)
+        controller.curvature_inv_m = np.r_[preview, preview[0]]
+    return controller
+
+
 @dataclass(frozen=True)
 class EvaluationScenario:
     name: str
@@ -509,9 +531,7 @@ def evaluate_policy(
         controller = None
         if baseline == "controller":
             if config.circuit == "spa":
-                from formularl.spa_controller import SpaController
-
-                controller = SpaController(
+                controller = make_spa_controller(
                     base.track, base.parameters, base.road, **(controller_options or {})
                 )
             else:

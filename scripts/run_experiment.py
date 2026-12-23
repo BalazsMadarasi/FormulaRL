@@ -1,7 +1,6 @@
 """Run a sequential FormulaRL experiment from a TOML recipe."""
 
 import argparse
-import glob
 import json
 import re
 import subprocess
@@ -37,6 +36,7 @@ FILE_OPTIONS = {
     "expert_settings",
     "planner_settings",
     "spa_plan",
+    "transfer_plan",
     "source_plan",
     "teacher_selection",
 }
@@ -97,38 +97,28 @@ def checkpoint_files(path):
 
 
 def input_files(kind, options):
-    if kind == "spa_longitudinal":
-        paths = input_files("evaluate", {"config": options["config"]})
-        for value in options["evaluations"]:
-            path = Path(value)
+    if kind in {"spa_longitudinal", "driving_quality"}:
+        longitudinal = kind == "spa_longitudinal"
+        paths = (
+            input_files("evaluate", {"config": options["config"]})
+            if longitudinal
+            else [Path(options["vehicle_config"])]
+        )
+        for path in map(Path, options["evaluations"]):
             evaluation = read_json(path)
-            plan = Path(evaluation["provenance"]["racing_plan"])
-            paths.extend(
-                (
-                    path,
-                    path.with_name("track.csv"),
-                    plan,
-                    plan.with_suffix(".manifest.json"),
-                )
-            )
+            paths.extend((path, path.with_name("track.csv")))
+            if longitudinal:
+                plan = Path(evaluation["provenance"]["racing_plan"])
+                paths.extend((plan, plan.with_suffix(".manifest.json")))
             paths.extend(
                 inside(path.parent, row["trajectory_csv"])
                 for row in evaluation["episodes"]
-            )
-        return paths
-    if kind == "driving_quality":
-        paths = [Path(options["vehicle_config"])]
-        for value in options["evaluations"]:
-            path = Path(value)
-            paths.extend((path, path.with_name("track.csv")))
-            paths.extend(
-                inside(path.parent, row["trajectory_csv"])
-                for row in read_json(path)["episodes"]
-                if row["episode_kind"] == "full_lap"
+                if longitudinal
+                or row["episode_kind"] == options.get("kind", "full_lap")
             )
         return paths
     paths = [Path(options[key]) for key in FILE_OPTIONS & options.keys()]
-    for key in ("spa_plan", "source_plan"):
+    for key in ("spa_plan", "source_plan", "transfer_plan"):
         if key in options:
             paths.append(Path(options[key]).with_suffix(".manifest.json"))
     if kind in {"collect", "imitation"} and "config" not in options:
@@ -178,6 +168,7 @@ def command(kind, options, output):
         return [
             *argv,
             *(str(Path(path).resolve()) for path in options["evaluations"]),
+            *(("--kind", options["kind"]) if "kind" in options else ()),
             "--vehicle-config",
             str(Path(options["vehicle_config"]).resolve()),
             "--output",
@@ -268,7 +259,7 @@ def episode_completed(row):
     return row["completed"]
 
 
-def comparison(reference, candidate):
+def comparison(reference, candidate, *, include_progress=False):
     context = (
         "circuit",
         "circuit_length_m",
@@ -326,6 +317,16 @@ def comparison(reference, candidate):
                 "delta_s": delta,
             }
         )
+        if include_progress:
+            for side, row in (("reference", a), ("candidate", b)):
+                for field in (
+                    "elapsed_s",
+                    "progress_m",
+                    "goal_progress_fraction",
+                    "terminal_physics_status",
+                ):
+                    pairs[-1][f"{side}_{field}"] = row[field]
+            pairs[-1]["progress_delta_m"] = b["progress_m"] - a["progress_m"]
     laps = [row for row in pairs if row["kind"] == "full_lap"]
     deltas = [row["delta_s"] for row in laps if row["delta_s"] is not None]
     return {
@@ -368,9 +369,78 @@ def qualification(evaluation, suite):
     return result, issues
 
 
+def transfer_summary(evaluation):
+    """Keep lap and section metrics separate, including unsuccessful episodes."""
+    groups = {}
+    for kind in ("full_lap", "section"):
+        rows = [r for r in evaluation["episodes"] if r["episode_kind"] == kind]
+        if not rows:
+            continue
+        errors = [
+            r["line_tracking_rms_m"]
+            for r in rows
+            if r["line_tracking_rms_m"] is not None
+        ]
+        groups[kind] = {
+            "completed": sum(episode_completed(r) for r in rows),
+            "total": len(rows),
+            "median_tracking_rms_m": median(errors) if errors else None,
+            "min_clearance_m": min(r["min_boundary_clearance_m"] for r in rows),
+            "peak_front": max(r["max_front_utilization"] for r in rows),
+            "peak_rear": max(r["max_rear_utilization"] for r in rows),
+        }
+    return groups
+
+
 def evaluation_gate(evaluation, gate):
     """Apply completion, projection and optional pace gates before downstream steps."""
     result, issues = qualification(evaluation, gate)
+    if "transfer_references" in gate:
+        provenance = evaluation["provenance"]
+        if (
+            provenance.get("plan_transfer") != "zero-shot-development"
+            or evaluation["observation_schema"] != "spa-plan-v1"
+            or not evaluation["observation_normalization"]
+            or evaluation["action_source"] != "deterministic_policy"
+            or provenance["normalization_training"]
+            or provenance["normalization_rewards"]
+            or provenance.get("smooth_preview")
+            or provenance.get("spa_traction_reserve")
+        ):
+            raise ValueError("Transfer must use unmodified deterministic PPO actions")
+        result["original_plan_sha256"] = provenance["original_racing_plan_sha256"]
+        result["replacement_plan_sha256"] = provenance["racing_plan_sha256"]
+        result["transfer"] = transfer_summary(evaluation)
+        result["references"] = {}
+        for label, path in gate["transfer_references"].items():
+            reference = read_json(Path(path))
+            if (
+                label == "original_ppo"
+                and reference["provenance"]["racing_plan_sha256"]
+                != result["original_plan_sha256"]
+            ):
+                raise ValueError("Original PPO reference plan differs from checkpoint")
+            result["references"][label] = {
+                "summary": transfer_summary(reference),
+                "candidate_minus_reference": comparison(
+                    reference, evaluation, include_progress=True
+                ),
+            }
+            keys = (
+                (
+                    "model_sha256",
+                    "normalization_sha256",
+                    "normalization_observation_count",
+                    "checkpoint_timesteps",
+                    "checkpoint_optimization_updates",
+                )
+                if label == "original_ppo"
+                else ("racing_plan_sha256",)
+            )
+            if any(
+                reference["provenance"][k] != evaluation["provenance"][k] for k in keys
+            ):
+                raise ValueError(f"Transfer identity differs from {label}")
     if "max_median_lap_time_s" in gate:
         threshold = gate["max_median_lap_time_s"]
         if not isfinite(threshold) or threshold <= 0:
@@ -397,55 +467,202 @@ def evaluation_gate(evaluation, gate):
         delta = paired["paired_median_delta_s"]
         if delta is None or delta > threshold:
             issues.append(f"Paired median lap delta must be <= {threshold} s")
+        if "max_individual_delta_s" in gate:
+            limit = gate["max_individual_delta_s"]
+            if any(
+                row["kind"] == "full_lap"
+                and (row["delta_s"] is None or row["delta_s"] > limit)
+                for row in paired["episodes"]
+            ):
+                issues.append(f"Every paired lap delta must be <= {limit} s")
     return {**result, "gate_issues": issues}
 
 
-def driving_quality_gate(match, gate, laps):
+def check_braking_profile(reference, output, *, acceleration=False):
+    """Verify both the solver context and the settings read by the teacher."""
+    import numpy as np
+
+    source = reference / "profile/unpaced"
+    target = output / "unpaced"
+    a, b = [read_json(p / "plan.manifest.json") for p in (source, target)]
+    expected = a["context"]
+    expected["expert_limits"]["braking_mps2"] = 15.0
+    if acceleration:
+        expected["expert_limits"]["acceleration_mps2"] = 10.0
+    if "braking_schedule" in b["profile"]:
+        raise ValueError("Expected constant braking")
+    settings = read_json(target / "expert-settings.json")
+    if (
+        b["context"] != expected
+        or b["source_plan_sha256"] != a["plan_sha256"]
+        or b["pace_ceiling_kmh"] is not None
+        or settings["limits"] != expected["expert_limits"]
+        or settings["speed_ceiling_mps"] != expected["speed_ceiling_mps"]
+    ):
+        raise ValueError("Unexpected fixed-line braking settings")
+    with np.load(source / "plan.npz") as old, np.load(target / "plan.npz") as new:
+        if set(old.files) != set(new.files):
+            raise ValueError("Frozen plan fields changed")
+        for key in old.files:
+            if key not in {
+                "speed_mps",
+                "speed_cap_mps",
+                "segment_acceleration_mps2",
+                "cumulative_time_s",
+            } and not np.array_equal(old[key], new[key]):
+                raise ValueError(f"Frozen geometry changed in {key}")
+
+
+def braking_gate(reference, output, outcome, *, acceleration=False, stability=False):
+    """Apply the predeclared 13A safety and paired performance checks."""
+    from formularl.spa_braking_diagnostics import braking_suite
+
+    control = reference / output.name
+    a, b = [read_json(folder / "evaluation.json") for folder in (control, output)]
+    paired = comparison(a, b)
+    issues = outcome["gate_issues"]
+    rows = b["episodes"]
+    laps = [p for p in paired["episodes"] if p["kind"] == "full_lap"]
+    if laps and not stability and paired["faster_laps"] < 8:
+        issues.append("Need eight faster laps")
+    if any(p["delta_s"] is None or p["delta_s"] > 0.20 for p in laps):
+        issues.append("No matched lap may lose over 0.20 s")
+    if stability:
+        for key in ("racing_plan_sha256", "expert_settings_sha256"):
+            if a["provenance"][key] != b["provenance"][key]:
+                raise ValueError(f"Stability reference changed: {key}")
+        if not b["provenance"].get("smooth_preview"):
+            raise ValueError("Missing stability candidate setting")
+        outcome["plan_sha256"] = b["provenance"]["racing_plan_sha256"]
+    minima = [
+        min(r["min_boundary_clearance_m"] for r in run["episodes"]) for run in (a, b)
+    ]
+    outcome["clearance_min_m"] = minima
+    if minima[1] <= 0 or minima[0] - minima[1] > 0.10:
+        issues.append("Nonpositive clearance or suite minimum lost over 0.10 m")
+    for row in rows:
+        if (
+            row["terminal_physics_status"] != "ok"
+            or min(row["min_front_normal_n"], row["min_rear_normal_n"]) <= 0
+        ):
+            issues.append(f"Invalid contact for {row['seed']}")
+    if not b["provenance"].get("spa_traction_reserve"):
+        issues.append("Missing traction reserve")
+    by_seed = {r["seed"]: r for r in a["episodes"]}
+    replays = [
+        (
+            control / by_seed[r["seed"]]["trajectory_csv"],
+            output / r["trajectory_csv"],
+            r,
+        )
+        for r in rows
+    ]
+    metrics, failures = braking_suite(
+        replays,
+        b["circuit_length_m"],
+        require_stops=bool(laps) and not stability,
+        check_exits=acceleration,
+        stability=stability,
+    )
+    outcome.update(metrics)
+    issues.extend(failures)
+
+
+def braking_experiment(experiment):
+    """Use separate roots so the reproducibility check cannot reuse step receipts."""
+    experiment.check_pins()
+    first = experiment.output
+    second = first.with_name(first.name + "-repeat")
+    reference = Path(experiment.longitudinal_reference)
+    report = first / (
+        "stability-comparison.json"
+        if experiment.stability
+        else "acceleration-comparison.json"
+        if experiment.acceleration
+        else "braking-comparison.json"
+    )
+
+    if first.exists() or second.exists():
+        raise FileExistsError(
+            "Use --output-dir with a fresh root and fresh -repeat sibling"
+        )
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    result = {"revision": revision, "repeat_root": str(second), "status": "pending"}
+    for run in (experiment, Experiment(experiment.recipe_path, second)):
+        code = run.run()
+        if experiment.acceleration or experiment.stability:
+            if run is experiment:
+                gates = {
+                    key: step["gate"]
+                    for key, step in run.results.items()
+                    if "gate" in step
+                }
+                pace = gates.get("development", {}).get("comparison", {})
+                result["baseline_vs_candidate"] = {
+                    "status": "rejected" if code else "passed",
+                    "baseline": str(reference),
+                    "candidate": str(first),
+                    "candidate_minus_baseline_median_s": pace.get(
+                        "paired_median_delta_s"
+                    ),
+                    "faster_laps": pace.get("faster_laps"),
+                    "gates": gates,
+                }
+                result["candidate_vs_repeat"] = {
+                    "status": "not_run" if code else "pending"
+                }
+                write_json(report, result)
+            elif code:
+                result["candidate_vs_repeat"] = {"status": "repeat_failed_gates"}
+        if code:
+            result.update(status="rejected", rejected_root=str(run.output))
+            write_json(report, result)
+            return code
     issues = []
-    bands = {
-        row["speed_mps"]: row
-        for row in match.get("road_and_speed", [])
-        if row["road"] == "straight"
-    }
-    if len(match.get("matched_seeds", [])) != laps:
-        issues.append("Driving quality requires all matched full-lap seeds")
-    for band in ("55-65", "65+"):
-        row = bands.get(band)
-        if (
-            row is None
-            or row["shared_seconds"]
-            < gate["min_shared_fraction"] * row["reference_seconds"]
-        ):
-            issues.append(f"Insufficient shared straight coverage at {band} m/s")
-    for band, station in (("55-65", 700), ("65+", 6500)):
-        coverage = bands.get(band, {}).get("station_coverage", {}).get(str(station))
-        if (
-            coverage is None
-            or coverage["shared_seconds"]
-            < gate["min_hotspot_fraction"] * coverage["reference_seconds"]
-        ):
-            issues.append(
-                f"Insufficient shared coverage at station {station} m, {band} m/s"
-            )
-    primary = bands.get("55-65")
-    reduction = None
-    if primary and primary["reference"]["hf_steer_rms_rad"] > 0:
-        reduction = 1 - (
-            primary["candidate"]["hf_steer_rms_rad"]
-            / primary["reference"]["hf_steer_rms_rad"]
+    repeat = result.get("candidate_vs_repeat", result)
+    if experiment.stability:
+        hashes = [
+            read_json(root / "development/evaluation.json")["provenance"][
+                "racing_plan_sha256"
+            ]
+            for root in (first, second)
+        ]
+    else:
+        hashes = [digest(root / "profile/unpaced/plan.npz") for root in (first, second)]
+    repeat["plan_sha256"] = hashes
+    if hashes[0] != hashes[1]:
+        issues.append("Repeat plan differs")
+    for stage in ("screen", "development"):
+        paired = comparison(
+            *(read_json(root / stage / "evaluation.json") for root in (first, second))
         )
-    if reduction is None or reduction < gate["min_reduction"]:
-        issues.append(
-            f"Driving quality requires {gate['min_reduction']:.0%} less high-pass "
-            "steering RMS on matched 55–65 m/s straights"
-        )
-    return reduction, issues
+        repeat[stage] = paired
+        for row in paired["episodes"]:
+            if (
+                row["reference_outcome"] != row["candidate_outcome"]
+                or row["delta_s"] is None
+                or abs(row["delta_s"]) > 0.001
+            ):
+                issues.append(f"Repeat differs for {stage} seed {row['seed']}")
+    repeat.update(status="rejected" if issues else "passed", gate_issues=issues)
+    result["status"] = repeat["status"]
+    write_json(report, result)
+    print(f"Longitudinal comparison {result['status']}. See {report}")
+    return 2 if issues else 0
 
 
 class Experiment:
     def __init__(self, recipe_path, output_override):
         self.recipe_path = recipe_path.resolve()
         self.recipe = read_toml(self.recipe_path)
+        self.frozen_teacher = self.recipe.get("transfer_teacher")
+        self.acceleration = "acceleration_reference" in self.recipe
+        self.stability = "stability_reference" in self.recipe
+        self.longitudinal_reference = (
+            self.recipe.get("stability_reference")
+            or self.recipe.get("acceleration_reference")
+            or self.recipe.get("braking_reference")
+        )
         if self.recipe.get("version") != 1:
             raise ValueError("Expected experiment recipe version = 1")
         self.consumed = self.recipe.get("consumed", False)
@@ -465,6 +682,8 @@ class Experiment:
             raise ValueError("Provide unique step names")
         preceding = {}
         for step in self.steps:
+            if step["kind"] not in MODULES:
+                raise ValueError(f"Unknown step kind {step['kind']!r}")
             if any(name not in preceding for name in step.get("requires_passed", [])):
                 raise ValueError("Step prerequisites must refer to preceding steps")
             sources = step.get("evaluation_steps", [])
@@ -492,9 +711,26 @@ class Experiment:
 
     def check_pins(self):
         for name, expected in self.pins.items():
-            path = Path(name)
-            if digest(path) != expected:
-                raise ValueError(f"Pinned SHA-256 differs for {path}")
+            if digest(Path(name)) != expected:
+                raise ValueError(f"Pinned SHA-256 differs for {name}")
+        receipts = []
+        if self.frozen_teacher:
+            teacher = read_json(Path(self.frozen_teacher))
+            for name, expected in teacher["fingerprints"].items():
+                if digest(Path(name)) != expected:
+                    raise ValueError(f"Frozen teacher fingerprint differs for {name}")
+            receipts.extend(map(Path, teacher["receipts"]))
+        if self.longitudinal_reference:
+            stages = ("profile", "screen", "development", "longitudinal", "quality")
+            receipts.extend(
+                Path(self.longitudinal_reference) / stage / RECEIPT for stage in stages
+            )
+        for path in receipts:
+            receipt = read_json(path)
+            if output_hashes(path.parent) != receipt["outputs"] or any(
+                digest(Path(k)) != v for k, v in receipt["signature"]["inputs"].items()
+            ):
+                raise ValueError(f"Archived receipt differs for {path}")
 
     def check_prerequisite(self, dry_run):
         requirement = self.recipe.get("requires_completed_experiment")
@@ -564,269 +800,9 @@ class Experiment:
             raise ValueError(f"Sources changed while producing {output}.")
         write_json(receipt, {"signature": signature, "outputs": output_hashes(output)})
 
-    def screen(self, step, dry_run):
-        output = inside(self.output, step["name"])
-        candidates = []
-        patterns = step.get("checkpoints", [])
-        named = step.get("candidates", {})
-        if not (patterns or named) or not step["suite"]:
-            raise ValueError("A screen needs checkpoint paths and at least one suite")
-        for name, value in named.items():
-            path = Path(value).resolve()
-            if dry_run and not path.is_dir() and path.is_relative_to(self.output):
-                print(f"[{step['name']}] Deferred checkpoint {name} at {path}")
-            else:
-                candidates.append((safe_name(name), path))
-        for pattern in patterns:
-            paths = [
-                Path(path).resolve()
-                for path in glob.glob(pattern)
-                if Path(path).is_dir()
-            ]
-            if not paths:
-                if dry_run and Path(pattern).is_relative_to(self.output):
-                    print(
-                        f"[{step['name']}] Deferred checkpoint discovery under {pattern}"
-                    )
-                else:
-                    raise ValueError(f"No checkpoints matched {pattern}")
-            candidates.extend((safe_name(path.name), path) for path in paths)
-        candidates = sorted(set(candidates))
-        suites = step["suite"]
-        names = [safe_name(suite["name"]).casefold() for suite in suites]
-        if len(set(names)) != len(names):
-            raise ValueError("Provide unique suite names")
-        for suite in suites:
-            if "max_paired_delta_s" in suite and (
-                "reference" not in suite or not isfinite(suite["max_paired_delta_s"])
-            ):
-                raise ValueError(
-                    "A pace gate needs a finite threshold and a reference evaluation"
-                )
-            if "min_faster_laps" in suite and "reference" not in suite:
-                raise ValueError("A faster-laps gate needs a reference evaluation")
-            gate = suite.get("driving_quality")
-            if gate:
-                if "reference" not in suite or not suite.get("laps"):
-                    raise ValueError(
-                        "Driving quality requires a reference and full laps"
-                    )
-                for key in (
-                    "min_shared_fraction",
-                    "min_hotspot_fraction",
-                    "min_reduction",
-                ):
-                    if not 0 < gate[key] <= 1:
-                        raise ValueError(f"Driving quality {key} must be in (0, 1]")
-                reference = Path(suite["reference"])
-                reference_checkpoint = Path(gate["reference_checkpoint"])
-                checkpoint_files(reference_checkpoint)
-                provenance = read_json(reference)["provenance"]
-                for filename, key in (
-                    ("model.zip", "model_sha256"),
-                    ("normalization.pkl", "normalization_sha256"),
-                ):
-                    if digest(reference_checkpoint / filename) != provenance[key]:
-                        raise ValueError(
-                            f"Driving quality reference {key} differs from checkpoint"
-                        )
-            for key in (
-                "laps",
-                "sections",
-                "max_invalid_projections",
-                "min_faster_laps",
-            ):
-                if key in suite and (type(suite[key]) is not int or suite[key] < 0):
-                    raise ValueError(f"{key} must be a nonnegative integer")
-            read_toml(Path(suite["protocol"]))
-            if dry_run:
-                print(
-                    f"[{step['name']}/{suite['name']}] Gate on {suite['protocol']}"
-                    + (
-                        f", compare with {suite['reference']}"
-                        if "reference" in suite
-                        else ""
-                    )
-                    + (
-                        f", require {gate['min_reduction']:.0%} less high-pass steering"
-                        if gate
-                        else ""
-                    )
-                )
-        names = [name.casefold() for name, _ in candidates]
-        if len(set(names)) != len(names):
-            raise ValueError("Screen checkpoints must have distinct directory names")
-        selection = step.get("selection_candidates", [])
-        if selection and (
-            not isinstance(selection, list)
-            or any(name not in named for name in selection)
-            or patterns
-        ):
-            raise ValueError(
-                "Selection candidates must be explicitly named checkpoints"
-            )
-        results = []
-        for name, checkpoint in candidates:
-            checkpoint_files(checkpoint)
-            entry = {
-                "name": name,
-                "checkpoint": str(checkpoint),
-                "eligible_for_selection": not selection or name in selection,
-                "suites": {},
-                "qualified": True,
-            }
-            results.append(entry)
-            for suite in suites:
-                path = inside(output, Path(name) / suite["name"])
-                options = {
-                    "checkpoint": str(checkpoint),
-                    "scenarios": suite["protocol"],
-                    "device": step.get("device", "cpu"),
-                }
-                self.invoke("evaluate", options, path, dry_run)
-                gate = suite.get("driving_quality")
-                if gate:
-                    quality_path = inside(
-                        output, Path(name) / f"{suite['name']}-quality"
-                    )
-                    quality_options = {
-                        "evaluations": [
-                            suite["reference"],
-                            str(path / "evaluation.json"),
-                        ],
-                        "vehicle_config": gate["vehicle_config"],
-                    }
-                if dry_run:
-                    if gate:
-                        self.invoke(
-                            "driving_quality", quality_options, quality_path, True
-                        )
-                    continue
-                evaluation = read_json(path / "evaluation.json")
-                result, issues = qualification(evaluation, suite)
-                if "reference" in suite:
-                    paired = comparison(read_json(Path(suite["reference"])), evaluation)
-                    result["comparison"] = paired
-                    delta = paired["paired_median_delta_s"]
-                    if {
-                        "max_paired_delta_s",
-                        "min_faster_laps",
-                    } & suite.keys() and paired[
-                        "reference_invalid_projections"
-                    ] > suite.get("max_invalid_projections", 0):
-                        issues.append(
-                            "Pace reference exceeded the invalid projection limit"
-                        )
-                    if "max_paired_delta_s" in suite and (
-                        delta is None or delta > suite["max_paired_delta_s"]
-                    ):
-                        issues.append(
-                            f"Pace gate requires paired median <= {suite['max_paired_delta_s']} s"
-                        )
-                    if "min_faster_laps" in suite and (
-                        delta is None
-                        or paired["faster_laps"] < suite["min_faster_laps"]
-                    ):
-                        issues.append(
-                            f"Pace gate requires {suite['min_faster_laps']} faster laps"
-                        )
-                entry["suites"][suite["name"]] = {**result, "gate_issues": issues}
-                if gate and result["laps"]["completed"] == suite["laps"]:
-                    self.invoke("driving_quality", quality_options, quality_path, False)
-                    quality_report = quality_path / "driving-quality.json"
-                    (match,) = read_json(quality_report)["matched"]
-                    reduction, quality_issues = driving_quality_gate(
-                        match, gate, suite["laps"]
-                    )
-                    issues.extend(quality_issues)
-                    result_path = entry["suites"][suite["name"]]
-                    result_path["driving_quality"] = {
-                        "report": str(quality_report),
-                        "thresholds": {
-                            key: gate[key]
-                            for key in (
-                                "min_shared_fraction",
-                                "min_hotspot_fraction",
-                                "min_reduction",
-                            )
-                        },
-                        "straight_55_65_reduction": reduction,
-                        "matched": match,
-                    }
-                print(
-                    f"  {result['laps']['completed']}/{result['laps']['total']} laps, "
-                    f"{result['sections']['completed']}/{result['sections']['total']} sections, "
-                    f"{result['invalid_projections']} invalid projections"
-                    + (
-                        f", paired median {delta:+.6f} s"
-                        if "reference" in suite and delta is not None
-                        else ""
-                    ),
-                    flush=True,
-                )
-                if issues:
-                    entry["qualified"] = False
-                    print(f"  Gate failed: {', '.join(issues)}", flush=True)
-                    if step.get("stop_on_reject", True):
-                        break
-        comparisons = []
-        evaluated_suites = {entry["name"]: entry["suites"] for entry in results}
-        for pair in step.get("compare", []):
-            label = f"{pair['candidate']} vs {pair['reference']} on {pair['suite']}"
-            paths = [
-                inside(output, Path(safe_name(pair[key])) / safe_name(pair["suite"]))
-                / "evaluation.json"
-                for key in ("reference", "candidate")
-            ]
-            if dry_run:
-                print(f"[{step['name']}] Compare {label}")
-            elif all(
-                pair["suite"] in evaluated_suites.get(pair[key], {})
-                for key in ("reference", "candidate")
-            ):
-                paired = comparison(*(read_json(path) for path in paths))
-                comparisons.append({**pair, **paired})
-                delta = paired["paired_median_delta_s"]
-                pace = f"{delta:+.6f} s" if delta is not None else "unavailable"
-                print(f"  {label}: paired median {pace}", flush=True)
-            else:
-                comparisons.append({**pair, "reason": "A suite was not reached"})
-        if dry_run:
-            return {}
-        eligible = [entry for entry in results if entry["eligible_for_selection"]]
-        qualified = [entry for entry in eligible if entry["qualified"]]
-
-        def score(entry):
-            return next(
-                (
-                    item["comparison"]["paired_median_delta_s"]
-                    for item in reversed(list(entry["suites"].values()))
-                    if item.get("comparison", {}).get("paired_median_delta_s")
-                    is not None
-                ),
-                float("inf"),
-            )
-
-        selected = min(qualified, key=score)["checkpoint"] if qualified else None
-        print(
-            f"[{step['name']}] {len(qualified)}/{len(eligible)} eligible checkpoints qualified"
-            + (f", selected {Path(selected).name}" if selected else ""),
-            flush=True,
-        )
-        return {
-            "candidates": results,
-            "selected_checkpoint": selected,
-            "selected_checkpoint_sha256": {
-                path.name: digest(path) for path in checkpoint_files(Path(selected))
-            }
-            if selected
-            else None,
-            "comparisons": comparisons,
-        }
-
     def run_steps(self, dry_run):
-        self.check_pins()
         if dry_run:
+            self.check_pins()
             self.check_prerequisite(dry_run=True)
         if dry_run and self.consumed:
             print(f"Archived plan for consumed protocol: {self.recipe_path.name}")
@@ -849,79 +825,90 @@ class Experiment:
                     }
                     print(f"[{name}] Skipped after {', '.join(unmet)}")
                     continue
-            if kind == "screen":
-                result = self.screen(step, dry_run)
-                if not dry_run:
-                    self.results[name] = result
-                    if result["selected_checkpoint"] is None:
-                        return "rejected"
-            else:
-                if kind not in MODULES:
-                    raise ValueError(f"Unknown step kind {kind!r} in {name}")
-                options = step.get("options", {})
-                if sources := step.get("evaluation_steps"):
-                    available = [
-                        str(inside(self.output, source) / "evaluation.json")
-                        for source in sources
-                        if dry_run
-                        or self.results[source]["status"] in ("complete", "rejected")
-                    ]
-                    evaluations = [*options.get("evaluations", []), *available]
-                    if kind == "driving_quality" and len(evaluations) < 2:
-                        self.results[name] = {
-                            "status": "skipped",
-                            "reason": "No candidate evaluation",
-                        }
-                        continue
-                    options = {**options, "evaluations": evaluations}
-                paired_analysis = kind == "driving_quality" and (
-                    self.diagnostic_only or step.get("paired_pace", False)
+            options = step.get("options", {})
+            if sources := step.get("evaluation_steps"):
+                available = [
+                    str(inside(self.output, source) / "evaluation.json")
+                    for source in sources
+                    if dry_run
+                    or self.results[source]["status"] in ("complete", "rejected")
+                ]
+                evaluations = [*options.get("evaluations", []), *available]
+                if kind == "driving_quality" and len(evaluations) < 2:
+                    self.results[name] = {
+                        "status": "skipped",
+                        "reason": "No candidate evaluation",
+                    }
+                    continue
+                options = {**options, "evaluations": evaluations}
+            paired_analysis = kind == "driving_quality" and (
+                self.diagnostic_only or step.get("paired_pace", False)
+            )
+            if self.diagnostic_only and kind == "driving_quality":
+                options = {**options, "diagnostic_only": True}
+            self.invoke(kind, options, output, dry_run)
+            if dry_run:
+                continue
+            result = self.results[name] = {"output": str(output), "status": "complete"}
+            if kind == "spa_plan" and self.longitudinal_reference:
+                check_braking_profile(
+                    Path(self.longitudinal_reference),
+                    output,
+                    acceleration=self.acceleration,
                 )
-                if self.diagnostic_only and kind == "driving_quality":
-                    options = {**options, "diagnostic_only": True}
-                self.invoke(kind, options, output, dry_run)
-                if not dry_run:
-                    self.results[name] = {"output": str(output), "status": "complete"}
-                    if kind == "evaluate" and (gate := step.get("gate")) is not None:
-                        outcome = evaluation_gate(
-                            read_json(output / "evaluation.json"), gate
-                        )
-                        self.results[name]["gate"] = outcome
-                        if issues := outcome["gate_issues"]:
-                            self.results[name]["status"] = "rejected"
-                            print(f"  Gate failed: {', '.join(issues)}", flush=True)
-                            if not step.get("continue_on_reject", False):
-                                return "rejected"
-                    if paired_analysis:
-                        evaluations = [
-                            (str(path), read_json(Path(path)))
-                            for path in options["evaluations"]
-                        ]
-                        self.results[name]["paired_pace"] = [
-                            {
-                                "reference": reference_path,
-                                "candidate": candidate_path,
-                                **comparison(reference, candidate),
-                            }
-                            for (reference_path, reference), (
-                                candidate_path,
-                                candidate,
-                            ) in combinations(evaluations, 2)
-                        ]
-                    if kind == "collect" and step.get("require_complete", False):
-                        episodes = read_json(output / "manifest.json")["episodes"]
-                        failures = [
-                            row["name"]
-                            for row in episodes
-                            if row["outcome"]
-                            not in ("lap_complete", "section_complete")
-                        ]
-                        if failures:
-                            self.results[name]["rejected_episodes"] = failures
-                            return "rejected"
+            if kind == "evaluate" and (gate := step.get("gate")) is not None:
+                outcome = evaluation_gate(read_json(output / "evaluation.json"), gate)
+                result["gate"] = outcome
+                if self.longitudinal_reference:
+                    braking_gate(
+                        Path(self.longitudinal_reference),
+                        output,
+                        outcome,
+                        acceleration=self.acceleration,
+                        stability=self.stability,
+                    )
+                if issues := outcome["gate_issues"]:
+                    result["status"] = "rejected"
+                    print(f"  Gate failed: {', '.join(issues)}", flush=True)
+                    if not step.get("continue_on_reject", False):
+                        return "rejected"
+            if paired_analysis:
+                if self.longitudinal_reference:
+                    from formularl.spa_braking_diagnostics import braking_quality
+
+                    review = braking_quality(
+                        read_json(output / "driving-quality.json"),
+                        stability=self.stability,
+                    )
+                    result["gate"] = review
+                    if review["gate_issues"]:
+                        result["status"] = "rejected"
+                runs = [(str(p), read_json(Path(p))) for p in options["evaluations"]]
+                result["paired_pace"] = [
+                    {"reference": left, "candidate": right, **comparison(a, b)}
+                    for (left, a), (right, b) in combinations(runs, 2)
+                ]
+            if kind == "collect" and step.get("require_complete", False):
+                episodes = read_json(output / "manifest.json")["episodes"]
+                failures = [
+                    row["name"]
+                    for row in episodes
+                    if row["outcome"] not in ("lap_complete", "section_complete")
+                ]
+                if failures:
+                    result["rejected_episodes"] = failures
+                    return "rejected"
+        if (self.longitudinal_reference or self.frozen_teacher) and any(
+            step["status"] != "complete" for step in self.results.values()
+        ):
+            return "rejected"
         return "complete"
 
     def run(self):
+        if self.frozen_teacher and self.output.exists():
+            raise FileExistsError(
+                "Use a fresh --output-dir for this frozen teacher experiment"
+            )
         if self.consumed:
             raise ValueError(
                 "This qualification recipe has been consumed. Use --dry-run to inspect the archived plan."
@@ -977,6 +964,9 @@ class Experiment:
             }
             if self.diagnostic_only:
                 record["purpose"] = "diagnostic"
+            if self.recipe.get("transfer_teacher"):
+                record["purpose"] = "zero-shot development transfer, unqualified"
+                record["teacher"] = self.recipe["transfer_teacher"]
             try:
                 status = self.run_steps(dry_run=False)
             except (
@@ -1022,6 +1012,8 @@ def main():
         if args.dry_run:
             experiment.run_steps(dry_run=True)
             return 0
+        if experiment.longitudinal_reference:
+            return braking_experiment(experiment)
         return experiment.run()
     except (
         OSError,

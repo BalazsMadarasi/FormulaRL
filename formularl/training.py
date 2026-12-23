@@ -955,6 +955,10 @@ def _training_env(config: TrainingConfig, normalization_path: Path | None):
 
 def validate_resume(config: TrainingConfig, manifest: dict) -> None:
     original = config_from_dict(manifest["config"])
+    if original.moving_start_probability:
+        raise ValueError(
+            "Moving-start checkpoints support evaluation only, not resume."
+        )
     mutable = {
         "timesteps",
         "device",
@@ -986,6 +990,8 @@ def train(
     initialize_actor: Path | None = None,
     initialize_critic: Path | None = None,
 ) -> dict:
+    if config.moving_start_probability:
+        raise ValueError("Moving-start training and resume are no longer supported.")
     if initialize_critic is not None and initialize_actor is None:
         raise ValueError(
             "Critic initialization requires a fresh PPO actor initialization."
@@ -1048,6 +1054,9 @@ def _train(
             if manifest is None
             else {
                 "checkpoint": str(resume),
+                "manifest_sha256": hashlib.sha256(
+                    (resume / "manifest.json").read_bytes()
+                ).hexdigest(),
                 "timesteps": initial,
                 "optimization_updates": initial_updates,
                 "previous_run": manifest["run_metadata"]["started_utc"],

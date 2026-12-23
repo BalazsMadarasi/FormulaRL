@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import torch
 
-from formularl.training_config import config_from_dict, load_config
+from formularl.training_config import config_from_dict, load_config, transfer_plan
 from formularl.training_eval import BASELINES, evaluate_policy, load_evaluation_protocol
 from formularl.training_observability import operational_monitor
 from scripts.benchmark_driving_env import peak_working_set_mib
@@ -23,7 +23,17 @@ def main() -> None:
     parser.add_argument("--baseline", choices=BASELINES)
     parser.add_argument("--expert-settings", type=Path)
     parser.add_argument("--spa-plan", type=Path)
+    parser.add_argument(
+        "--transfer-plan",
+        type=Path,
+        help="Explicit frozen-line PPO evaluation profile override",
+    )
     parser.add_argument("--spa-traction-reserve", action="store_true")
+    parser.add_argument(
+        "--smooth-preview",
+        action="store_true",
+        help="Average the numerical teacher's high-speed curvature preview",
+    )
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
     parser.add_argument("--split", choices=("development", "holdout"))
     parser.add_argument("--seeds", type=int, nargs="+", help="Override the seed split")
@@ -35,6 +45,12 @@ def main() -> None:
     )
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
+    if args.transfer_plan and (
+        not args.checkpoint or args.baseline or not args.scenarios
+    ):
+        parser.error(
+            "--transfer-plan requires --checkpoint and explicit --scenarios without --baseline"
+        )
     if args.config is not None and args.baseline is None:
         parser.error("--config requires --baseline.")
     if args.scenarios is not None and any(
@@ -53,6 +69,10 @@ def main() -> None:
         parser.error("--spa-plan requires the matching --expert-settings.")
     if args.spa_traction_reserve and not args.spa_plan:
         parser.error("--spa-traction-reserve requires --spa-plan.")
+    if args.smooth_preview and not args.spa_plan:
+        parser.error(
+            "--smooth-preview requires a numerical controller with --spa-plan."
+        )
 
     split = args.split or "holdout"
     provenance = {"split": "custom" if args.seeds is not None else split}
@@ -93,6 +113,9 @@ def main() -> None:
         plan = RacingPlan.load(args.spa_plan)
         assert controller_options is not None
         controller_options["racing_plan"] = plan
+        if args.smooth_preview:
+            controller_options["smooth_preview"] = True
+            provenance["smooth_preview"] = True
         if args.spa_traction_reserve:
             controller_options["traction_reserve"] = True
             provenance["spa_traction_reserve"] = True
@@ -159,6 +182,10 @@ def main() -> None:
                         )
                         if normalization.norm_obs
                         else None,
+                    )
+                if args.transfer_plan:
+                    config = transfer_plan(
+                        config, args.transfer_plan, normalization, provenance
                     )
             with monitor.operation("evaluation"):
                 result = evaluate_policy(

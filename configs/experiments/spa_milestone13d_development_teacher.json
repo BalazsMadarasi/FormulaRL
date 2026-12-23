@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "status": "experimental_unqualified",
+  "purpose": "Numerical development reference only",
+  "experiment": "outputs/training/experiments/m13d-stability",
+  "revision": "c9eeb9d302eec14734e07fd79a6d0336892af93f",
+  "controller": "formularl.training_eval.make_spa_controller",
+  "plan": "outputs/training/experiments/m13c-acceleration/profile/unpaced/plan.npz",
+  "expert_settings": {
+    "limits": {
+      "acceleration_mps2": 10.0,
+      "braking_mps2": 15.0,
+      "lateral_acceleration_mps2": 18.0,
+      "tyre_capacity_fraction": 0.82
+    },
+    "speed_ceiling_mps": 100.0
+  },
+  "spa_traction_reserve": true,
+  "historical_bank": false,
+  "smooth_preview": true,
+  "preview_sigma_m": 4.0,
+  "planned_speed_blend_mps": [
+    55,
+    65
+  ],
+  "receipts": [
+    "outputs/training/experiments/m13d-stability/development/.experiment-step.json",
+    "outputs/training/experiments/m13d-stability/longitudinal/.experiment-step.json",
+    "outputs/training/experiments/m13d-stability/quality/.experiment-step.json",
+    "outputs/training/experiments/m13d-stability/screen/.experiment-step.json",
+    "outputs/training/experiments/m13d-stability-repeat/development/.experiment-step.json",
+    "outputs/training/experiments/m13d-stability-repeat/longitudinal/.experiment-step.json",
+    "outputs/training/experiments/m13d-stability-repeat/quality/.experiment-step.json",
+    "outputs/training/experiments/m13d-stability-repeat/screen/.experiment-step.json"
+  ],
+  "fingerprints": {
+    "configs/experiments/spa_milestone13d_stability.toml": "a5ebf436c3543ff42dabb4307662c3baa2a06f4b0261a23d6b42c520d118d051",
+    "outputs/training/experiments/m13d-stability/experiment-report.json": "5a96dcf875ca217c2d1623abfdbdb1178e27ba9cb8051d411dd5d6f9934b24c1",
+    "outputs/training/experiments/m13d-stability-repeat/experiment-report.json": "ff295cc01b867c47b154e92a1bb7a1e4345baf91404ce58cedbe90b8bccdd7dd",
+    "outputs/training/experiments/m13d-stability/stability-comparison.json": "c1bf27ea73bd9ad8a91a9d661f139e119ccb05bf03c13b192f3d551dc28e05bd",
+    "outputs/training/experiments/m13c-acceleration/profile/unpaced/plan.npz": "7e35a41623d1a12595657c2629015ac59290c5f116b77867751002641822e16a",
+    "outputs/training/experiments/m13c-acceleration/profile/unpaced/plan.manifest.json": "5240de76f41a6bbf7878c194de6b8ffc39228892277d0a384605b612ea20cab2",
+    "outputs/training/experiments/m13c-acceleration/profile/unpaced/expert-settings.json": "f04b8d4658576e61fea50a599cf29fc43255663df5fc2ac11323a062ebf53fac",
+    "configs/formula_vehicle_calibrated_spa.toml": "2a580f6f945172e5cf30ba0b9ce0321fbe24098acacb45ec51186c34ac9ec3ce",
+    "outputs/spa_simulation/spa_v1.npz": "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16",
+    "formularl/spa_controller.py": "43ce001024ade9389072a2b86329659c36cfa3e6e9b708d8130630e0c4db002e",
+    "formularl/training_eval.py": "034603a648aaea56bc3184d50d0e220e6aa0296a3a88632a2fec506ead445e08",
+    "outputs/training/experiments/m13d-stability/development/.experiment-step.json": "2dd41639aa40d7325077487da8c0943807507ab05d516600e64ef639bd16946a",
+    "outputs/training/experiments/m13d-stability/longitudinal/.experiment-step.json": "366c2a2185fe8838d6086fccb457e85c677cdd35f4703ffcd1c47cb76b2a2df3",
+    "outputs/training/experiments/m13d-stability/quality/.experiment-step.json": "de1ba48085269143bfb6f334c2bdb5b2e3bb0f6ebad171977d6b4e90aa8e5f3c",
+    "outputs/training/experiments/m13d-stability/screen/.experiment-step.json": "3af38943ae68396b019825fdd37e14dc51db55450c6893ddab446732a2cee893",
+    "outputs/training/experiments/m13d-stability-repeat/development/.experiment-step.json": "308b1197370dcf6c62d8096fe8c1f99933059d8b4c9c0d33aa5cc22d3b913357",
+    "outputs/training/experiments/m13d-stability-repeat/longitudinal/.experiment-step.json": "a0d390c9c3693d870dfe95a931a7dd7a000a939e9b7f4f5cb3dfe21362ac0024",
+    "outputs/training/experiments/m13d-stability-repeat/quality/.experiment-step.json": "77525219c9b56d82f6d967e2aa5cfedc55f10daded650d976b2ba0ca39ac068b",
+    "outputs/training/experiments/m13d-stability-repeat/screen/.experiment-step.json": "47698930e079ec7fc19e2626c1892439c6b7387ef5b219b0795ee12d2374f8e7"
+  }
+}

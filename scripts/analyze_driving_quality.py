@@ -302,6 +302,9 @@ def matched(a, b):
         cells.append(grouped)
     overlap = cells[0].join(cells[1], how="inner", lsuffix="_a", rsuffix="_b")
     matches = []
+    inconclusive = {
+        f"{row['road']} {row['speed_mps']}" for row in report_a["road_and_speed"]
+    }
     for (road, band), group in overlap.groupby(
         level=["road", "speed_band"], observed=True
     ):
@@ -309,12 +312,17 @@ def matched(a, b):
         reference_time = cells[0].xs((road, band), level=("road", "speed_band")).dt
         reference_by_station = reference_time.groupby(level="station_bin_m").sum()
         shared_by_station = weights.groupby(level="station_bin_m").sum()
+        shared, reference = float(weights.sum()), float(reference_time.sum())
         entry = {
             "road": road,
             "speed_mps": band,
             "cells": len(group),
-            "shared_seconds": float(weights.sum()),
-            "reference_seconds": float(reference_time.sum()),
+            "shared_seconds": shared,
+            "reference_seconds": reference,
+            "shared_fraction": shared / reference,
+            "coverage_status": "covered"
+            if shared >= 0.9 * reference
+            else "inconclusive",
             "station_coverage": {
                 int(station): {
                     "reference_seconds": float(seconds),
@@ -341,8 +349,16 @@ def matched(a, b):
                     strict=True,
                 )
             )
+        if entry["coverage_status"] == "covered":
+            inconclusive.discard(f"{road} {band}")
         matches.append(entry)
-    return {**result, "matched_seeds": seeds, "road_and_speed": matches}
+
+    return {
+        **result,
+        "matched_seeds": seeds,
+        "road_and_speed": matches,
+        "inconclusive_bands": sorted(inconclusive),
+    }
 
 
 def main():

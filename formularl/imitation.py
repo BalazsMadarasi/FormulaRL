@@ -90,7 +90,7 @@ def _read_dataset(
     ):
         raise ValueError(f"Plan observation or teacher identity differs in {path}.")
     if config.spa_plan_path is not None:
-        from scripts.generate_demonstrations import check_teacher
+        from scripts.generate_demonstrations import check_teacher, teacher_limitations
 
         mode = "experimental" if experimental_teacher else "qualified"
         if manifest.get("teacher_mode", "qualified") != mode:
@@ -110,9 +110,10 @@ def _read_dataset(
         )
         if experimental_teacher:
             record = json.loads(selection_path.read_text(encoding="utf-8"))
-            if (
-                manifest.get("teacher_limitations")
-                != record["development"]["steering_blockers"]
+            if manifest.get("teacher_limitations") != teacher_limitations(
+                record
+            ) or manifest.get("smooth_preview", False) != (
+                record["status"] == "experimental_unqualified"
             ):
                 raise ValueError(f"Experimental teacher limitations differ in {path}.")
         if (

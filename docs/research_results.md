@@ -1,0 +1,173 @@
+# Research results
+
+The selected learned driver is the original M11B PPO at 12,976,128 steps
+with its M10B target profile and frozen observation transform. The numerical
+reference is M13D on the M13C profile. Both are development references.
+No new independent qualification followed their selection.
+
+## What the simulator supports
+
+The periodic fit achieved 0.07159 m pooled 3D error on three withheld laps
+from the same telemetry session. A separate map registration had 2.579 m
+withheld XY RMS error. Those quantities describe different uncertainties.
+Only 28.76% of the provisional corridor uses paired, re-intersected paint
+observations. The [geometry evidence](track_reconstruction.md) cannot confirm
+the complete race-day road.
+
+On the two withheld sprint qualifying laps, powered acceleration RMSE fell
+from 1.377 to 0.303 m/s². The strict samples all used open DRS. The
+[calibration](vehicle_dynamics.md) gives much weaker evidence for closed-wing
+performance, braking and lateral limits.
+
+The conventional controller completed a 200.601202 s default lap and
+repeated its recorded trajectory exactly. Its conservative speed ceiling and
+force margins make this a useful implementation check.
+
+## Learning before plan conditioning
+
+The protocols changed between studies. Compare drivers within a protocol.
+
+| Study | Finding |
+| --- | --- |
+| M7 | Pure PPO reached only 54.94% peak median progress in the extended legacy run. A recovery clone completed a 199.875902 s lap. DAgger round 2 completed five reserved laps. Its PPO child reached 199.330763 s on development starts. |
+| M8 | The 280 km/h clone and PPO child each completed 3/6 primary reserved laps and 0/2 sections. The corrected 220 clone completed 6/6 laps and 2/2 sections on a separate fallback suite, median 170.714694 s. |
+| M9 | Braking correction gained 0.252113 s on paired development laps. The 280 actor completed ten independent laps but failed one of six sections near the chicane. The corrected 220 retained its earlier fallback status. Both fresh and fitted critic PPO finals regressed. |
+| M10A | The steering-regularized fit failed closed-loop screening. A lower held-out imitation loss did not establish stability. |
+| M10B | A rear traction reserve improved acquisition. High-speed steering concerns kept the pace-280 selection blocked. The unpaced 14 m/s² plan provided a faster development reference. |
+
+## Matched development laps
+
+All three drivers used the same original unpaced plan and completed 10/10
+laps and 16/16 sections. A negative paired delta means PPO was faster.
+
+| Driver | Median lap (s) | Paired median PPO minus driver (s) | PPO wins |
+| --- | ---: | ---: | ---: |
+| M11B PPO | 132.799668 | 0 | — |
+| M11A DAgger round 2 | 133.779610 | −0.960 | 10/10 |
+| M10B numerical driver | 133.565741 | −0.841 | 9/10 |
+
+The fastest selected PPO lap was 131.357815 s on seed 2103. Its biggest
+advantages included carrying speed through La Source and the chicane.
+At 1,950–2,100 m on Kemmel it averaged 85.90 m/s at 99.2% throttle.
+Drag and grade left little acceleration headroom. Instantaneous force
+reconstruction suggested spare braking capacity, but increasing longitudinal
+demand can reduce steering authority. These results motivated changes to
+the planned speed envelope with unchanged vehicle parameters.
+
+## Numerical controller experiments
+
+The primary comparison fixed the line and increased the braking ceiling.
+The adaptive alternative varied the planning limit with squared speed between
+60 and 80 m/s while retaining a fixed 16 m/s² feedback ceiling.
+
+| Teacher envelope (m/s²) | Development median (s) | Paired median gain over previous row (s) |
+|---|---:|---:|
+| 12 | 134.372 | — |
+| 14 | 133.566 | .816 |
+| 15 | 133.282 | .284 |
+| 15–16 | 133.267 | .018 |
+
+The constant 15 arm beat 14 on all ten laps. Both newer arms passed the development gates against 14 and their deterministic repeats. The adaptive arm gained only .015 s by difference of medians over 15. Its planner ramped with squared speed from 60 to 80 m/s while feedback retained a fixed 16 ceiling. Keep it experimental. The constant 15 comparison had insufficient shared exposure on 55–65 m/s straights. Historical steering warnings remain open. Repeats verify determinism on reused development starts and do not establish independent qualification.
+
+**Raidillon correction.** A release mid-stop caused the largest continuous speed drop to start at reapplication. The archived +102.33 m shift for 15 versus 14 is spurious. Bridging a single released decision gives **+6.41 m**. For consistency across arms, measuring the first two consecutive brake commands above .03 at their pre-action stations in 800–1200 m gives +6.41 m for 15 and +10.87 m for adaptive versus 14 (eight reset-filtered pairs). The adaptive archive's +101.52 m also selects the second phase on some starts. Use these corrected onset values. Split times, raw pedals and archived files are unchanged.
+
+### Corner exits and preview
+
+M13C raised the acceleration ceiling from 9 to 10 m/s². Median lap 133.070142 s, fastest 131.620190 s. All ten laps improved over M13B, with a paired median gain of 0.211468 s. La Source gained 89.30 ms and 4880–5500 m gained 10.07 ms, narrowly clearing the second exit gate. Bruxelles and the chicane gained 0.21 and 8.77 ms. All seven screening cases, ten laps and sixteen sections passed. The repeat reproduced outcomes, all 33 times exactly and plan SHA-256 `7e35a41623d1a12595657c2629015ac59290c5f116b77867751002641822e16a`.
+
+M13C used +10/−15 m/s², 18 m/s² lateral, .82 planner fraction and rear traction reserve. Transition 40–55 m/s shared 20.05 of 22.35 reference seconds (89.71%). This remains inconclusive under the 90% rule. Development acceptance leaves historical quality warnings and independent qualification open.
+
+M13D retained that profile and changed the curvature lookup alone. Its primary
+benefit was smoother steering. The following comparison uses common exposure
+at a 2 Hz high-pass cutoff.
+
+The comparison passed 7/7 screen sections, 10/10 development laps and 16/16 development sections. Median lap was **133.062667 s**, fastest 131.615161 s. All ten matched laps were faster, with a paired median gain of 0.004945 s over M13C. The practical benefit is improved stability. This small time difference on reused starts does not establish a general pace advantage.
+
+|Matched band (m/s)|Shared / reference (s)|Coverage|Applied 2 Hz HF RMS, M13C → M13D (mrad)|Reduction|Yaw HF RMS (mrad/s)|
+|---|---:|---:|---:|---:|---:|
+|Straight 65+|171.10 / 172.00|99.48%|.866 → .386|55.5%|6.786 → 3.323|
+|Transition 65+|96.25 / 96.65|99.59%|.981 → .408|58.4%|7.441 → 3.426|
+|Corner 65+|124.55 / 124.90|99.72%|.965 → .400|58.5%|7.073 → 3.253|
+|Transition 40–55|20.00 / 20.25|98.77%|.417 → .383|8.0%|3.644 → 3.361|
+
+The stability repeat matched all 33 times and outcomes. Minimum CG clearance
+was 0.368716 m on the screen and 1.805251 m in development. Historical steering
+warnings and independent qualification remain open.
+
+## Recovery failures
+
+Each follow-up used the same seven-section screen. A failure prevented a
+development pace claim. Both original PPO failures occurred at Les Combes
+on seeds 10105175 and 10105176.
+
+| Driver | Completed | Interpretation |
+| --- | ---: | --- |
+| Original PPO | 5/7 | Development baseline with known limitations |
+| M13D | 7/7 | Numerical comparison |
+| E.1 frozen profile transfer | 5/7 | No additional completion |
+| E.2 corrective imitation | 6/7 | Mid-entry failure remained |
+| E.2b incremental fit | 5/7 | Lost Kemmel |
+| E.2c acquisition and retention | 5/7 | Regained Kemmel and lost downstream recovery |
+| F.1 direct PPO, 65,536 steps | 5/7 | No recovery gain |
+| F.2 continuation, 524,288 cumulative steps | 5/7 | Same two failures throughout intermediate checks |
+
+All six learned alternatives were rejected. E.2c also increased high-speed
+corner steering RMS by 60.4% against the original. F.2 increased it by 49.8%.
+Small optimizer updates and high internal training completion did not predict
+reliable recovery.
+
+### Why earlier teacher control was insufficient
+
+The M13E.2c correction archive contains 36 successful and 12 off-track sections. Eleven failures ran entirely under teacher control. In the remaining one, the first PPO decision was step 18 (0.90 s). Across the 19 starts at 2353–2378 m, seven at 24.51–27.09 m/s succeeded and twelve at 28.10–32.21 m/s failed. These small, nonpaired groups differ in heading and offset. They do not establish a physical speed limit. All starts had zero steering, yaw rate and lateral velocity.
+
+|Median at reset, absolute errors|36 successes|12 failures|
+|---|---:|---:|
+|Absolute centerline curvature (1/m)|0.0070|0.0123|
+|Forward speed (m/s)|26.98|30.47|
+|Speed below plan (m/s)|13.97|9.16|
+|Centerline lateral / heading error (m, rad)|0.524 / 0.024|0.234 / 0.015|
+|Racing-line lateral / heading error (m, rad)|1.818 / 0.064|1.671 / 0.118|
+|Absolute requested steering (rad)|0.207|0.318|
+|Signed pedal|0|0|
+
+We reconstructed pre-action states from the archived pose and scaled velocity, yaw and steering fields. Instantaneous force evaluation used the executed action and local road derivatives without integrating trajectories. At 0.50 s, 11/12 failures and 1/36 successes had both axles at ≥99% utilization. Median absolute lateral speed was 5.06 versus 0.92 m/s. All failures had zero pedal through that point. The combination of rapid line acquisition and persistent lateral saturation is a plausible controller limitation. Earlier intervention alone cannot fix a failure already occurring under teacher control.
+
+The M13D screen and collection receipts agree on controller, simulation, track, vehicle, M13C profile and settings. Both use the same preview factory (4 m Gaussian blended over 55–65 m/s), rear reserve, explicit moving resets, rate-limited steering and 50 ms control with 10 ms integration. Collection uses shorter sections and a 300 s horizon versus 60 s screening. The teacher ignores progress and time remaining. Reconstructed teacher actions matched all 2,133 collection labels within 4e-7 normalized units and the two archived numerical screen replays exactly.
+
+On the original two PPO failure trajectories, replay the two policies on each archived state with M13C inputs. At reset PPO requested 48.6% and 24.5% throttle, versus zero for M13D. PPO requested less steering magnitude (0.204 and 0.283 rad versus 0.254 and 0.350). The actuator initially limited both policies. Rear utilization reached 99% at 0.20 and 0.25 s for the original PPO versus 0.40 s for the numerical teacher. The plan swap alone changed either normalized PPO action by less than 0.006 on those fixed states.
+
+No observation field clipped at either screen reset. Later line and heading errors clipped frequently. Across the 48 correction resets, line error clipped in 15 successes and two failures. The observations describe the initial mismatch, although severe slides can lose information. Clipping alone cannot explain the initial divergence.
+
+## Final bounded recovery comparison
+
+The frozen development protocol fixes all resets before policy execution. SHA-256 `f7b820c8cc6aaeb78bbd0a8c308116419435c82ede5bf928480bbb92aebe9801`. NumPy default_rng seed 130064 generated 64 distinct 160 m starts across all eight circuit octiles. Reserved, independent and screening protocols were excluded by seed and start station with a 1 m buffer. No independent qualification or candidate selection occurred.
+
+Absolute M13C racing-line curvature at reset defines four bins cut at 0.001, 0.005 and 0.012 per metre. Within each bin, one station was sampled per ordered sixteenth of eligible line samples. Each bin has four starts per perturbation level. D1 through D4 use successive magnitude intervals of 0.1875 m lateral offset and 0.010 rad heading error relative to track geometry, starting at zero, with all four sign pairs per level per bin. Speed draws span four equal intervals from 18 to 35 m/s capped by local M13C speed, realized 18.61–34.98 m/s.
+
+| Evaluation | Completed | D1 / D2 / D3 / D4 out of 16 | Curvature bins low to high out of 16 | Median line RMS (m) | Minimum clearance all / completed (m) |
+|---|---:|---|---|---:|---:|
+| Original | 58/64 (90.6%) | 14 / 14 / 14 / 16 | 16 / 16 / 13 / 13 | 0.4084 | −0.034 / 1.464 |
+| F.1 | 58/64 (90.6%) | 14 / 14 / 14 / 16 | 16 / 16 / 13 / 13 | 0.4092 | −0.079 / 1.313 |
+| F.2 | 58/64 (90.6%) | 14 / 14 / 14 / 16 | 16 / 16 / 13 / 13 | 0.4029 | −0.020 / 1.204 |
+| M13D | 61/64 (95.3%) | 15 / 15 / 15 / 16 | 16 / 16 / 14 / 15 | 0.3900 | −0.048 / 1.868 |
+
+Line RMS is the median of episode racing-line RMS errors including truncated failure traces. Clearance is the smallest recorded boundary margin. Failure distances below are progress in metres. L denotes physics-domain unsupported low speed, O denotes off track.
+
+| Seed | Station (m) | Original | F.1 | F.2 | M13D |
+|---|---:|---:|---:|---:|---:|
+|13006432|310.94|L 54.94|L 54.42|L 54.14|Complete|
+|13006434|2577.47|O 33.39|O 33.42|O 33.29|L 65.72|
+|13006435|2587.47|L 41.21|L 39.59|L 37.96|O 43.41|
+|13006459|4869.99|L 66.15|L 65.83|L 65.57|O 51.92|
+|13006461|6674.62|L 10.63|L 10.72|L 10.73|Complete|
+|13006462|6719.61|L 26.95|L 27.15|L 26.66|Complete|
+
+Every PPO pair had zero completion gains and zero losses. Paired medians below use the same 58 successes, first policy minus second.
+
+| Pair | Line RMS Δ (mm) | Minimum clearance Δ (mm) | Time Δ (ms) |
+|---|---:|---:|---:|
+|F.1 − original|−0.04|−3.94|−0.28|
+|F.2 − original|+0.05|−12.86|+1.69|
+|F.2 − F.1|+0.20|−10.07|+1.82|
+
+Neither fine-tune demonstrated meaningful recovery gains. All failures were in the upper two curvature bins. Perturbation level alone did not rank actual difficulty. Even within those bins the median absolute starting offset from the line was 1.91 m on PPO failures versus 2.16 m on successes. Three teacher failures leave feasibility unresolved. One small stratified sample with nearby starts, short horizons and different original versus fine-tuned plans cannot isolate learning effects or establish full-lap reliability, population rates or equivalence.

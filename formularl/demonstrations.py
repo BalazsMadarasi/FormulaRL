@@ -86,7 +86,7 @@ def collect_episode(
     takeover_until = 0
     noise_until = 0
     perturbations: list[Array] = []
-    start = perf_counter()
+    started_at = perf_counter()
     while True:
         label = expert.action(info)
         clearance = min(info["left_clearance_m"], info["right_clearance_m"])
@@ -237,7 +237,7 @@ def collect_episode(
             if takeover_step is None
             else dict(zip(columns, state_rows[takeover_step], strict=True))
         ),
-        "wall_s": perf_counter() - start,
+        "wall_s": perf_counter() - started_at,
     }
     return metadata, rows
 

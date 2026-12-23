@@ -1,6 +1,6 @@
 import json
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -12,6 +12,24 @@ from formularl import training
 from formularl.training import TrainingCallback, load_policy, read_checkpoint, train
 from formularl.training_config import PPOConfig, TrainingConfig
 from formularl.training_observability import OperationalMonitor
+
+
+def test_moving_starts_require_randomized_sections_and_do_not_enable_resume():
+    config = TrainingConfig(
+        circuit="spa", spa_plan_path="original.npz", section_length_m=2500
+    )
+    with pytest.raises(ValueError, match="Moving starts"):
+        replace(config, moving_start_probability=0.25)
+    pilot = replace(
+        config,
+        spa_plan_path="new.npz",
+        randomize_start_station=True,
+        moving_start_probability=0.25,
+    )
+    with pytest.raises(ValueError, match="evaluation only"):
+        training.validate_resume(config, {"config": asdict(pilot)})
+    with pytest.raises(ValueError, match="no longer supported"):
+        train(pilot, resume=Path("parent"))
 
 
 def test_ppo_normalization_checkpoint_and_resume(tmp_path):

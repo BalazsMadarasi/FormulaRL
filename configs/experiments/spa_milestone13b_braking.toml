@@ -1,0 +1,62 @@
+# Fixed-line 15 m/s^2 challenger. Repeat in a fresh directory after passing.
+version = 1
+output_dir = "outputs/training/experiments/m13b-braking"
+braking_reference = "outputs/training/experiments/m10b-braking"
+
+[requires_completed_experiment]
+recipe = "configs/experiments/spa_milestone10b_braking.toml"
+report = "outputs/training/experiments/m10b-braking/experiment-report.json"
+
+[pins]
+"configs/formula_vehicle_calibrated_spa.toml" = "2a580f6f945172e5cf30ba0b9ce0321fbe24098acacb45ec51186c34ac9ec3ce"
+"configs/training/spa_milestone10b_development.toml" = "85f50a37a17d19ffee7c68da8177432bb13898acf71c193675252d8ec8a6a1db"
+"configs/training/spa_milestone10b_longitudinal_screen.toml" = "3ff31875d33bd039faf200ef7e10cb90588c9fb4d5293c608591b762a003b1a2"
+"configs/training/spa_milestone7_ppo_progress.toml" = "206044d25f301f37ce886defe48f3864aa367ffcd0f7706d98f616b2bf8fcadc"
+"formularl/spa_controller.py" = "43ce001024ade9389072a2b86329659c36cfa3e6e9b708d8130630e0c4db002e"
+"outputs/spa_simulation/spa_v1.npz" = "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16"
+"outputs/training/experiments/m10b-braking/development/.experiment-step.json" = "7b26026ead832b7eac34fffe2c2143071b7c117f5c81cdc2dd906ea6bc104edd"
+"outputs/training/experiments/m10b-braking/development/evaluation.json" = "18dd437a86d0a2c2f700ce073ee1c7262ed0aab8a5d60fca73d8ed7c6a8955b5"
+"outputs/training/experiments/m10b-braking/experiment-report.json" = "e5793144d0077cf79cd8945548432762f383c9138f6b285bf1207eb6351e528d"
+"outputs/training/experiments/m10b-braking/longitudinal/.experiment-step.json" = "36761462256a08c8f7731ab972e118fbfd26d3e825135c6c5ad9662f12d55920"
+"outputs/training/experiments/m10b-braking/profile/.experiment-step.json" = "b29db623802a657987bd8ea245220a59df0a5697639721cf2262948950958b1e"
+"outputs/training/experiments/m10b-braking/profile/unpaced/expert-settings.json" = "03b21a4881854d08acbd078de374bb8297598755fd87ff6036f637dda8b8a7aa"
+"outputs/training/experiments/m10b-braking/profile/unpaced/plan.manifest.json" = "ca951b6b2cf29e1e38d0560667087ef5536815ecdf406497d4b9cb3c11366330"
+"outputs/training/experiments/m10b-braking/profile/unpaced/plan.npz" = "2709cfb811c5c2190f2b929c152be6421abbcb7c09df6ad687f4d6fca17319fc"
+"outputs/training/experiments/m10b-braking/quality/.experiment-step.json" = "42bde945a3f569287a821e7624ba4913fd80df6c22ef7420bf51e90d9977c060"
+"outputs/training/experiments/m10b-braking/screen/.experiment-step.json" = "2bdc38abb73f291a950b80e25acd898d2b92c483d098749285dfa9f0e8a2a7df"
+"outputs/training/experiments/m10b-braking/screen/evaluation.json" = "b2af19112468916247235158798b3be34ff34fe94233c3945c2b9026a9d5e3bc"
+"outputs/training/experiments/m10b-expert-gate/development/evaluation.json" = "af79521ed245e47edc85b97bd53b4725c4296ca144665d731d1bd2f8cb657acc"
+"outputs/training/experiments/m10b-longitudinal/unpaced-development/evaluation.json" = "14d4e58066eaa511ded8a979fd34fc95118de1b290c16921a0a36f270e4337c8"
+"outputs/training/experiments/m10b-racing-line/conventional/evaluation.json" = "26de27c18ffed5e2a6416bcd384af9d18ff16fceef5277ead32cde026ecdb670"
+
+[[step]]
+name = "profile"
+kind = "spa_plan"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", expert_settings = "outputs/training/experiments/m10b-braking/profile/unpaced/expert-settings.json", source_plan = "outputs/training/experiments/m10b-braking/profile/unpaced/plan.npz", pace_ceilings_kmh = ["unpaced"], braking_mps2 = 15.0 }
+
+[[step]]
+name = "screen"
+kind = "evaluate"
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "{output}/profile/unpaced/expert-settings.json", scenarios = "configs/training/spa_milestone10b_longitudinal_screen.toml", spa_plan = "{output}/profile/unpaced/plan.npz", spa_traction_reserve = true }
+gate = { laps = 0, sections = 7, max_invalid_projections = 0 }
+
+[[step]]
+name = "development"
+kind = "evaluate"
+requires_passed = ["screen"]
+continue_on_reject = true
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", baseline = "controller", expert_settings = "{output}/profile/unpaced/expert-settings.json", scenarios = "configs/training/spa_milestone10b_development.toml", spa_plan = "{output}/profile/unpaced/plan.npz", spa_traction_reserve = true }
+gate = { laps = 10, sections = 16, max_invalid_projections = 0, reference = "outputs/training/experiments/m10b-braking/development/evaluation.json", max_paired_delta_s = -0.10 }
+
+[[step]]
+name = "longitudinal"
+kind = "spa_longitudinal"
+evaluation_steps = ["development"]
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", braking_diagnostics = true, evaluations = ["outputs/training/experiments/m10b-braking/development/evaluation.json"] }
+
+[[step]]
+name = "quality"
+kind = "driving_quality"
+paired_pace = true
+evaluation_steps = ["development"]
+options = { vehicle_config = "configs/formula_vehicle_calibrated_spa.toml", evaluations = ["outputs/training/experiments/m10b-racing-line/conventional/evaluation.json", "outputs/training/experiments/m10b-expert-gate/development/evaluation.json", "outputs/training/experiments/m10b-longitudinal/unpaced-development/evaluation.json", "outputs/training/experiments/m10b-braking/development/evaluation.json"] }

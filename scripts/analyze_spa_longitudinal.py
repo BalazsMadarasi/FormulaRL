@@ -15,9 +15,10 @@ from formularl.spa_braking_diagnostics import (
     BRAKING_ZONES,
     fastest_lap_braking,
 )
-from formularl.spa_controller import SpaController, SpaPlanLimits
+from formularl.spa_controller import SpaPlanLimits
 from formularl.spa_racing_plan import RacingPlan
 from formularl.training_config import load_config, make_driving_env
+from formularl.training_eval import make_spa_controller
 from formularl.vehicle_dynamics import VehicleState
 
 STATION_SPLITS = (0, 320, 800, 1250, 2050, 2350, 3100, 3800, 4600, 5500, 6200, 6600)
@@ -38,7 +39,7 @@ def station_times(frame, lap_time, length, stations=None):
     return np.diff(crossings) % lap_time
 
 
-def control_metrics(samples):
+def control_metrics(samples, *, policy=False):
     if not len(samples):
         return {"decisions": 0}
     dt, actual, requested, speed, target, deceleration, yaw, stable, fast_stable = (
@@ -49,8 +50,11 @@ def control_metrics(samples):
     positive = requested > 0
     brake = actual < -0.05
     drive = actual > 0.05
-    return {
+    result = {
         "decisions": len(dt),
+        "drive_acceleration_p95_mps2": float(np.percentile(-deceleration[drive], 95))
+        if drive.any()
+        else None,
         "analyzed_seconds": float(elapsed),
         "traction_reserve_intervention_steps": int(clipped.sum()),
         "traction_reserve_intervention_fraction": float(clipped.mean()),
@@ -86,26 +90,45 @@ def control_metrics(samples):
             ((drive[:-1] & brake[1:]) | (brake[:-1] & drive[1:])).sum()
         ),
     }
+    if policy:
+        # A policy replay has no unguarded teacher request to compare against.
+        for key in (
+            "traction_reserve_intervention_steps",
+            "traction_reserve_intervention_fraction",
+            "request_steps_with_positive_drive",
+            "traction_reserve_share_of_positive_drive",
+            "stable_straight_reserve_steps",
+            "fast_stable_straight_reserve_steps",
+            "median_throttle_reduction_when_limited",
+        ):
+            result[key] = None
+    return result
 
 
 def analyze_evaluation(path, env, *, braking_diagnostics=False):
     evaluation = json.loads(path.read_text(encoding="utf-8"))
     provenance = evaluation["provenance"]
+    policy = evaluation.get("action_source") == "deterministic_policy"
     plan = RacingPlan.load(Path(provenance["racing_plan"]))
     if plan.metadata["plan_sha256"] != provenance["racing_plan_sha256"]:
         raise ValueError(f"Spa plan hash differs from evaluation: {path}")
     context = plan.metadata["context"]
     options = {
         "racing_plan": plan,
+        "smooth_preview": provenance.get("smooth_preview", False),
         "limits": SpaPlanLimits(**context["expert_limits"]),
         "speed_ceiling_mps": context["speed_ceiling_mps"],
     }
-    plain = SpaController(env.track, env.parameters, env.road, **options)
+    plain = (
+        None
+        if policy
+        else make_spa_controller(env.track, env.parameters, env.road, **options)
+    )
     guarded = (
-        SpaController(
+        make_spa_controller(
             env.track, env.parameters, env.road, traction_reserve=True, **options
         )
-        if provenance.get("spa_traction_reserve")
+        if not policy and provenance.get("spa_traction_reserve")
         else plain
     )
     episodes, lap_samples, splits = [], [], {}
@@ -134,30 +157,33 @@ def analyze_evaluation(path, env, *, braking_diagnostics=False):
             dt = following.elapsed_s - row.elapsed_s
             if dt <= 0 or not row.projection_valid:
                 continue
-            state = VehicleState(
-                row.x_m,
-                row.y_m,
-                row.heading_rad,
-                row.speed_mps,
-                row.lateral_speed_mps,
-                row.yaw_rate_rad_s,
-                row.steering_rad,
-            )
             station = row.station_m
-            info = {
-                "state": state,
-                "surface": env.track.surface(station, row.lateral_m),
-                "station_m": station,
-                "lateral_m": row.lateral_m,
-                "projection_valid": True,
-            }
-            action = guarded.action(info)
-            requested = plain.action(info) if guarded is not plain else action
-            residual = max(
-                residual,
-                abs(action[0] - following.steering_action),
-                abs(action[1] - following.longitudinal_action),
-            )
+            if policy:
+                request = following.throttle - following.brake
+                residual = max(residual, abs(request - following.longitudinal_action))
+            else:
+                info = {
+                    "state": VehicleState(
+                        row.x_m,
+                        row.y_m,
+                        row.heading_rad,
+                        row.speed_mps,
+                        row.lateral_speed_mps,
+                        row.yaw_rate_rad_s,
+                        row.steering_rad,
+                    ),
+                    "surface": env.track.surface(station, row.lateral_m),
+                    "station_m": station,
+                    "lateral_m": row.lateral_m,
+                    "projection_valid": True,
+                }
+                action = guarded.action(info)
+                request = (plain.action(info) if guarded is not plain else action)[1]
+                residual = max(
+                    residual,
+                    abs(action[0] - following.steering_action),
+                    abs(action[1] - following.longitudinal_action),
+                )
             speed = hypot(row.speed_mps, row.lateral_speed_mps)
             next_speed = hypot(following.speed_mps, following.lateral_speed_mps)
             stable = (
@@ -169,7 +195,7 @@ def analyze_evaluation(path, env, *, braking_diagnostics=False):
                 (
                     dt,
                     following.longitudinal_action,
-                    float(requested[1]),
+                    float(request),
                     speed,
                     plan.target_speed(station),
                     (speed - next_speed) / dt,
@@ -187,7 +213,10 @@ def analyze_evaluation(path, env, *, braking_diagnostics=False):
                 "average_forward_speed_mps": episode["average_speed_mps"],
                 "max_forward_speed_mps": episode["max_speed_mps"],
                 "min_cg_clearance_m": episode["min_boundary_clearance_m"],
-                **control_metrics(samples),
+                "line_tracking_rms_m": episode.get("line_tracking_rms_m"),
+                "max_front_utilization": episode["max_front_utilization"],
+                "max_rear_utilization": episode["max_rear_utilization"],
+                **control_metrics(samples, policy=policy),
             }
         )
         if episode["episode_kind"] == "full_lap" and len(samples):
@@ -213,7 +242,11 @@ def analyze_evaluation(path, env, *, braking_diagnostics=False):
             f"Archived action reconstruction differs by {residual:g}: {path}"
         )
     # Keep decision-adjacent reversal counts within laps.
-    full_laps = control_metrics(np.concatenate(lap_samples)) if lap_samples else {}
+    full_laps = (
+        control_metrics(np.concatenate(lap_samples), policy=policy)
+        if lap_samples
+        else {}
+    )
     if lap_samples:
         full_laps["direct_drive_brake_reversals"] = sum(
             control_metrics(samples)["direct_drive_brake_reversals"]
@@ -222,7 +255,8 @@ def analyze_evaluation(path, env, *, braking_diagnostics=False):
     report = {
         "evaluation": str(path),
         "plan_sha256": provenance["racing_plan_sha256"],
-        "max_action_reconstruction_residual": float(residual),
+        "max_action_reconstruction_residual": None if policy else float(residual),
+        "max_policy_pedal_mapping_residual": float(residual) if policy else None,
         "full_laps": full_laps,
         "episodes": episodes,
     }

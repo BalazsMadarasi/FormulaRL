@@ -1,0 +1,97 @@
+# Frozen PPO, development protocols only. No teacher controls on either policy arm.
+version = 1
+output_dir = "outputs/training/experiments/m13e1-transfer-diagnostic"
+transfer_teacher = "configs/experiments/spa_milestone13d_development_teacher.json"
+
+[requires_completed_experiment]
+recipe = "configs/experiments/spa_milestone13d_stability.toml"
+report = "outputs/training/experiments/m13d-stability/experiment-report.json"
+
+[pins]
+# Verified 5/7 original PPO reference. Only the transfer is gated.
+"outputs/training/experiments/m13e1-zero-shot/original-screen/.experiment-step.json" = "67f67676ce6cb1ad1eea3c0a5c9526569b7bee4a0ffab8bb0d04c909e4ae8abf"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/.gitignore" = "45549a9ffd9963f855d72829e978a31c05b82894b14b1d8fbdd43083b20c2d86"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/evaluation.json" = "6a19b273215b7457fbf4531a975fa71f80b4f30166e68d3e485d43fe755ee678"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/seed_10105174.csv" = "b6d2c36114c5e17db75407cdceeb92d12d208869652398bb0daf3e216899bfe2"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/seed_10105175.csv" = "6660f7b907b5561f7a9bdce8d29e30aafddca54646d99f8b255e624d38308584"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/seed_10105176.csv" = "00d9b2ca544566d086c613b21db989c6d0025f41a20f14e8e635386fc61fc3d5"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/seed_1026042001.csv" = "dbe1a9835c08b9135390d4e45c66c1e3aa4bff15092ead55aacbc50b7fefdac9"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/seed_5174.csv" = "b815ef259fc56169deda657054bb4ee0fd7c609c1733ee5b27bdf085bfa3a2e1"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/seed_836217.csv" = "7adb4b7f62111343d57185fbc5887a16d07b7e9c34202a7aa70efb6534c33185"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/seed_914140016.csv" = "d056e9724b934e32f6ed8a71578001eb13bb3574604d9877121863d38b966a5b"
+"outputs/training/experiments/m13e1-zero-shot/original-screen/track.csv" = "66481d91dc8a977de6ae5d1a180d259d3b188e2da2a0e9532ed16e0d80263b70"
+"configs/experiments/spa_milestone13d_development_teacher.json" = "811233b9bb20bcf0d75d1ca9f7ebf1aa51c7198fe5a31702bd0b1538f0cfad5d"
+"outputs/training/milestone11b/ppo-plan-low-lr-20m/checkpoints/periodic-000012976128/manifest.json" = "5c3478a843f3909b565162d8aeab2fedde7f9310316d2211818ea3c95403ba3e"
+"outputs/training/milestone11b/ppo-plan-low-lr-20m/checkpoints/periodic-000012976128/model.zip" = "9d6cf299863cf895468acaf3f7c4e7ab0f4f82f1ebdbea55aecf6f983be6e604"
+"outputs/training/milestone11b/ppo-plan-low-lr-20m/checkpoints/periodic-000012976128/normalization.pkl" = "46b0ac7ca7696a447988fb28d052e327895966cafb24bbb40540de9804f6bcfe"
+"outputs/training/experiments/m10b-braking/profile/unpaced/plan.npz" = "2709cfb811c5c2190f2b929c152be6421abbcb7c09df6ad687f4d6fca17319fc"
+"outputs/training/experiments/m10b-braking/profile/unpaced/plan.manifest.json" = "ca951b6b2cf29e1e38d0560667087ef5536815ecdf406497d4b9cb3c11366330"
+"outputs/training/experiments/m13c-acceleration/profile/unpaced/plan.npz" = "7e35a41623d1a12595657c2629015ac59290c5f116b77867751002641822e16a"
+"outputs/training/experiments/m13c-acceleration/profile/unpaced/plan.manifest.json" = "5240de76f41a6bbf7878c194de6b8ffc39228892277d0a384605b612ea20cab2"
+"configs/training/spa_milestone10b_longitudinal_screen.toml" = "3ff31875d33bd039faf200ef7e10cb90588c9fb4d5293c608591b762a003b1a2"
+"configs/training/spa_milestone10b_development.toml" = "85f50a37a17d19ffee7c68da8177432bb13898acf71c193675252d8ec8a6a1db"
+"configs/training/spa_milestone7_ppo_progress.toml" = "206044d25f301f37ce886defe48f3864aa367ffcd0f7706d98f616b2bf8fcadc"
+"outputs/training/experiments/m13d-stability/screen/evaluation.json" = "aa617d1710adddbe7f1d5692735c95a33cc36c010639d39892d977cff982543c"
+"outputs/training/experiments/m13d-stability/development/evaluation.json" = "5a966f794918bb02b18187cfb8a1017e0c8d4527722f4f59dca3e715cb34a93e"
+"outputs/training/milestone11b/ppo-plan-low-lr-20m/development/periodic-000012976128/evaluation.json" = "0435bb8c1370475ca37ac4445f52cdb019659ac4a7a49af466433d7ecc66421e"
+
+[[step]]
+name = "screen"
+kind = "evaluate"
+# Keep both screen analyses on rejection. Every development step requires a pass.
+continue_on_reject = true
+options = { checkpoint = "outputs/training/milestone11b/ppo-plan-low-lr-20m/checkpoints/periodic-000012976128", device = "cpu", scenarios = "configs/training/spa_milestone10b_longitudinal_screen.toml", transfer_plan = "outputs/training/experiments/m13c-acceleration/profile/unpaced/plan.npz" }
+[step.gate]
+laps = 0
+sections = 7
+max_invalid_projections = 0
+[step.gate.transfer_references]
+original_ppo = "outputs/training/experiments/m13e1-zero-shot/original-screen/evaluation.json"
+teacher = "outputs/training/experiments/m13d-stability/screen/evaluation.json"
+
+[[step]]
+name = "screen-longitudinal"
+kind = "spa_longitudinal"
+evaluation_steps = ["screen"]
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", braking_diagnostics = true, evaluations = ["outputs/training/experiments/m13e1-zero-shot/original-screen/evaluation.json", "outputs/training/experiments/m13d-stability/screen/evaluation.json"] }
+
+[[step]]
+name = "screen-quality"
+kind = "driving_quality"
+evaluation_steps = ["screen"]
+options = { vehicle_config = "configs/formula_vehicle_calibrated_spa.toml", kind = "section", evaluations = ["outputs/training/experiments/m13e1-zero-shot/original-screen/evaluation.json", "outputs/training/experiments/m13d-stability/screen/evaluation.json"] }
+
+[[step]]
+name = "development"
+kind = "evaluate"
+requires_passed = ["screen"]
+continue_on_reject = true
+options = { checkpoint = "outputs/training/milestone11b/ppo-plan-low-lr-20m/checkpoints/periodic-000012976128", device = "cpu", scenarios = "configs/training/spa_milestone10b_development.toml", transfer_plan = "outputs/training/experiments/m13c-acceleration/profile/unpaced/plan.npz" }
+[step.gate]
+laps = 10
+sections = 16
+max_invalid_projections = 0
+[step.gate.transfer_references]
+original_ppo = "outputs/training/milestone11b/ppo-plan-low-lr-20m/development/periodic-000012976128/evaluation.json"
+teacher = "outputs/training/experiments/m13d-stability/development/evaluation.json"
+
+[[step]]
+name = "longitudinal"
+kind = "spa_longitudinal"
+requires_passed = ["screen"]
+evaluation_steps = ["development"]
+options = { config = "configs/training/spa_milestone7_ppo_progress.toml", braking_diagnostics = true, evaluations = ["outputs/training/milestone11b/ppo-plan-low-lr-20m/development/periodic-000012976128/evaluation.json", "outputs/training/experiments/m13d-stability/development/evaluation.json"] }
+
+[[step]]
+name = "quality"
+kind = "driving_quality"
+requires_passed = ["screen"]
+evaluation_steps = ["development"]
+options = { vehicle_config = "configs/formula_vehicle_calibrated_spa.toml", evaluations = ["outputs/training/milestone11b/ppo-plan-low-lr-20m/development/periodic-000012976128/evaluation.json", "outputs/training/experiments/m13d-stability/development/evaluation.json"] }
+
+[[step]]
+name = "section-quality"
+kind = "driving_quality"
+requires_passed = ["screen"]
+evaluation_steps = ["development"]
+options = { vehicle_config = "configs/formula_vehicle_calibrated_spa.toml", kind = "section", evaluations = ["outputs/training/milestone11b/ppo-plan-low-lr-20m/development/periodic-000012976128/evaluation.json", "outputs/training/experiments/m13d-stability/development/evaluation.json"] }
