@@ -100,6 +100,38 @@ class ForceEnvelope:
         )
 
 
+class SlipDragEnvelope(ForceEnvelope):
+    """Charge the drag of cornering tyres to the longitudinal force budget.
+
+    A tyre's lateral force is perpendicular to its wheel, so holding a slip angle
+    opposes motion along the path. Near the limit in fast corners this takes a
+    substantial part of the available drive force.
+    """
+
+    def evaluate(self, acceleration):
+        p = self.parameters
+        demand, _, _, front_load, rear_load = self.loads_and_demands(acceleration)
+        drag = 0.0
+        for tyre, load, share in (
+            (p.front_tyre, front_load, p.static_front_fraction),
+            (p.rear_tyre, rear_load, 1 - p.static_front_fraction),
+        ):
+            lateral = np.abs(share * self.lateral_force)
+            used = np.minimum(self.utilization(tyre, load, 0.0, share), 0.995)
+            peak = lateral / np.maximum(used, 1e-9)
+            slip = peak * np.arctanh(used) / tyre.cornering_stiffness_n_per_rad
+            drag = drag + lateral * np.sin(np.minimum(slip, 0.5))
+        demand = demand + drag
+        front_x = p.front_brake_fraction * np.minimum(demand, 0)
+        front = self.utilization(
+            p.front_tyre, front_load, front_x, p.static_front_fraction
+        )
+        rear = self.utilization(
+            p.rear_tyre, rear_load, demand - front_x, 1 - p.static_front_fraction
+        )
+        return front, rear, np.minimum(front_load, rear_load), demand
+
+
 @dataclass(frozen=True)
 class SpeedProfile:
     speed: np.ndarray
@@ -200,7 +232,15 @@ def cyclic_speed_squared(
 
 
 def solve_profile(
-    line, parameters, road, limits: SpaPlanLimits, ceiling, speed_step, *, local=False
+    line,
+    parameters,
+    road,
+    limits: SpaPlanLimits,
+    ceiling,
+    speed_step,
+    *,
+    local=False,
+    envelope_type=ForceEnvelope,
 ):
     """Solve on a periodic grid with endpoint and midpoint force envelopes."""
     if ceiling is None:
@@ -217,7 +257,7 @@ def solve_profile(
         ceiling,
         ceil((ceiling - MIN_PLAN_SPEED_MPS) / speed_step) + 1,
     )
-    envelope = ForceEnvelope(line, speeds[:, None] ** 2, parameters, road)
+    envelope = envelope_type(line, speeds[:, None] ** 2, parameters, road)
     connected = np.logical_and.accumulate(envelope.feasible(0, limits), axis=0)
     allowed = connected.sum(axis=0) - 1
     if np.any(allowed < 0):
@@ -287,12 +327,20 @@ def resample_profile(profile, source_line, check_line):
     return check_arc, speed, time, segment, previous
 
 
-def profile_report(profile, source_line, check_line, parameters, road, limits):
+def profile_report(
+    profile,
+    source_line,
+    check_line,
+    parameters,
+    road,
+    limits,
+    envelope_type=ForceEnvelope,
+):
     """Recompute forces with achieved segment acceleration on the finer geometry."""
     _, speed, time, segment, previous = resample_profile(
         profile, source_line, check_line
     )
-    envelope = ForceEnvelope(check_line, speed**2, parameters, road)
+    envelope = envelope_type(check_line, speed**2, parameters, road)
     acceleration = profile.acceleration[segment]
     entry_acceleration = profile.acceleration[previous]
     feasible = (

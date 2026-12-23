@@ -20,6 +20,7 @@ from formularl.spa_racing_line import (
 )
 from formularl.spa_speed_profile import (
     MAX_SPEED_GRID_MPS,
+    ForceEnvelope,
     SpeedProfile,
     profile_report,
     resample_profile,
@@ -258,14 +259,34 @@ def _scaled_profile(profile, line, scale):
 
 
 def _audited_profile(
-    line, audit_line, parameters, road, limits, ceiling, step, *, local=False
+    line,
+    audit_line,
+    parameters,
+    road,
+    limits,
+    ceiling,
+    step,
+    *,
+    local=False,
+    envelope_type=ForceEnvelope,
 ):
-    profile = solve_profile(line, parameters, road, limits, ceiling, step, local=local)
+    profile = solve_profile(
+        line,
+        parameters,
+        road,
+        limits,
+        ceiling,
+        step,
+        local=local,
+        envelope_type=envelope_type,
+    )
     for scale in (1.0, 0.998, 0.995, 0.99, 0.98, 0.96):
         candidate = _scaled_profile(profile, line, scale)
         if candidate.speed.min() < MIN_PLAN_SPEED_MPS - 1e-8:
             break
-        stats = profile_report(candidate, line, audit_line, parameters, road, limits)
+        stats = profile_report(
+            candidate, line, audit_line, parameters, road, limits, envelope_type
+        )
         if stats["force_feasible"]:
             return candidate, {**stats, "speed_reserve_factor": scale}
     raise ValueError("No speed profile passed the finer-grid force audit")
