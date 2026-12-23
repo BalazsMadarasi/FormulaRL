@@ -21,7 +21,7 @@ def main() -> None:
         help="Cumulative target, including steps in a resumed checkpoint.",
     )
     parser.add_argument("--n-envs", type=int)
-    parser.add_argument("--vec-env", choices=("dummy", "subproc"))
+    parser.add_argument("--vec-env", choices=("dummy", "subproc", "batch"))
     parser.add_argument("--circuit", choices=("circle", "representative", "spa"))
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--resume", type=Path, help="Resume a training checkpoint.")

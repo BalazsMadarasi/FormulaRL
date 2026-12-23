@@ -67,7 +67,8 @@ class TrainingConfig:
     holdout_seeds: tuple[int, ...] = (3101, 3102, 3103, 3104, 3105)
     device: Literal["cpu", "cuda", "auto"] = "cpu"
     n_envs: int = 1
-    vec_env: Literal["dummy", "subproc"] = "dummy"
+    # "batch" steps all Spa cars in one vectorized simulator.
+    vec_env: Literal["dummy", "subproc", "batch"] = "dummy"
     network_arch: tuple[int, ...] = (64, 64)
     learning_rate: float = 0.0003
     gamma: float = 0.999
@@ -81,6 +82,8 @@ class TrainingConfig:
     # Read historical moving-start checkpoints for evaluation only.
     moving_start_probability: float = 0.0
     section_length_m: float | None = None
+    # Share of vectorized resets drawn near the planned line and speed.
+    plan_start_fraction: float = 0.0
     output_dir: str = "outputs/training/ppo-smoke"
     normalize_observations: bool = False
     normalize_rewards: bool = False
@@ -99,7 +102,7 @@ class TrainingConfig:
             (self.circuit, ("circle", "representative", "spa"), "circuit"),
             (self.vehicle_profile, PROFILE_FILES, "vehicle_profile"),
             (self.device, ("cpu", "cuda", "auto"), "device"),
-            (self.vec_env, ("dummy", "subproc"), "vec_env"),
+            (self.vec_env, ("dummy", "subproc", "batch"), "vec_env"),
             (self.reward_mode, REWARD_MODES, "reward_mode"),
         )
         for value, allowed, name in choices:
@@ -162,6 +165,22 @@ class TrainingConfig:
         ):
             raise ValueError(
                 "Moving starts require randomized plan-conditioned PPO sections and a probability in [0,1]."
+            )
+        if self.vec_env == "batch" and (
+            self.circuit != "spa"
+            or self.reward_mode != "progress-v1"
+            or not self.randomize_starts
+            or not self.randomize_start_station
+        ):
+            raise ValueError(
+                "The vectorized simulator requires Spa, progress-v1 and randomized starts."
+            )
+        if not 0 <= self.plan_start_fraction <= 1 or (
+            self.plan_start_fraction
+            and (self.vec_env != "batch" or self.spa_plan_path is None)
+        ):
+            raise ValueError(
+                "Planned starts require vec_env='batch', a Spa plan and a share in [0, 1]."
             )
         if self.section_length_m is not None and (
             not isfinite(self.section_length_m) or self.section_length_m <= 0

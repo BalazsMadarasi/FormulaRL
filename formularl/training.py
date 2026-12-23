@@ -157,12 +157,17 @@ def configure_torch(config: TrainingConfig) -> str:
 def make_vec_env(
     config: TrainingConfig, *, normalization_path: Path | None = None
 ) -> VecEnv:
-    factories = [partial(DrivingMonitor, config) for _ in range(config.n_envs)]
-    env = (
-        DummyVecEnv(factories)
-        if config.vec_env == "dummy"
-        else SubprocVecEnv(factories, start_method="spawn")
-    )
+    if config.vec_env == "batch":
+        from formularl.batch_env import BatchSpaEnv
+
+        env = BatchSpaEnv.from_config(config)
+    else:
+        factories = [partial(DrivingMonitor, config) for _ in range(config.n_envs)]
+        env = (
+            DummyVecEnv(factories)
+            if config.vec_env == "dummy"
+            else SubprocVecEnv(factories, start_method="spawn")
+        )
     try:
         env.seed(config.seed)
         if normalization_path is not None:
