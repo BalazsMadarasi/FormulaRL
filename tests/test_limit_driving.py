@@ -1,6 +1,7 @@
 """Vectorized physics, minimum-time planning and control on an undulating oval."""
 
 from copy import copy
+from dataclasses import replace
 from math import pi
 
 import numpy as np
@@ -10,7 +11,13 @@ from scipy.interpolate import CubicSpline
 from formularl.batch_env import OUTCOMES, BatchSpaEnv
 from formularl.driving_env import FormulaDrivingEnv
 from formularl.limit_controller import LimitController
-from formularl.spa_minimum_time import MinimumTimeSettings, minimum_time_plan
+from formularl.spa_minimum_time import (
+    MinimumTimeSettings,
+    envelope_limits,
+    minimum_time_plan,
+)
+from formularl.spa_racing_line import Footprint, StationGrid
+from formularl.spa_speed_profile import profile_report, solve_profile, track_envelope
 from formularl.spa_track import SpaTrack
 from formularl.training import run_metadata
 from formularl.training_config import PROFILE_FILES, TrainingConfig, profile_path
@@ -151,6 +158,43 @@ def test_wing_opens_only_in_zones_and_closes_for_braking(track, plan):
     other.drs_zones = () if track.drs_zones else ((0.0, 50.0),)
     with pytest.raises(ValueError, match="racing plan"):
         FormulaDrivingEnv(other, racing_plan=plan)
+
+
+def test_plans_may_climb_faster_than_the_engine_can_hold(track):
+    env = FormulaDrivingEnv(track)
+    weak = replace(env.parameters, max_wheel_power_w=250_000.0)
+    limits, envelope = envelope_limits(0.9), track_envelope(track)
+
+    def hill(count):
+        line = StationGrid(track, count, 40, Footprint()).line(np.zeros(40))
+        tangent = line.tangent.copy()
+        along = line.station / track.length_m
+        tangent[:, 2] = 0.4 * np.exp(-(((along - 0.25) / 0.04) ** 2))
+        return replace(line, tangent=tangent)
+
+    held, free = (
+        solve_profile(
+            hill(400),
+            weak,
+            env.road,
+            limits,
+            None,
+            0.5,
+            local=True,
+            envelope_type=envelope,
+            slowing=slowing,
+        )
+        for slowing in (False, True)
+    )
+    assert free.time_s < held.time_s - 0.1
+    # On the climb the car is slowing down with the engine at full power.
+    climb = slice(96, 108)
+    assert (free.speed[climb] > held.speed[climb] + 1).all()
+    assert (free.acceleration[climb] < 0).any()
+    report = profile_report(
+        free, hill(400), hill(1600), weak, env.road, limits, envelope
+    )
+    assert max(report["peak_front_utilization"], report["peak_rear_utilization"]) < 0.91
 
 
 def test_limit_controller_drives_the_optimized_plan(track, plan):

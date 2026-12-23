@@ -96,6 +96,7 @@ def compare(line, road, length, laps, parameters):
             1.0,
             local=True,
             envelope_type=SlipDragEnvelope,
+            slowing=True,
         )
     except ValueError:
         return None

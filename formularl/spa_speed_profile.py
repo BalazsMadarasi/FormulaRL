@@ -169,11 +169,14 @@ class SpeedProfile:
 
 def _local_reachable(origin, target, grid, envelope, factor, peak):
     """Solve the edge acceleration inequality over the speeds it actually uses."""
+    start_limit = np.interp(origin, grid, envelope)
+    if start_limit < 0:
+        # Full power cannot hold this speed, and a slower car loses less.
+        return origin + factor * start_limit
     high = min(target, origin + factor * peak)
     if high <= origin:
         return origin
     start = np.searchsorted(grid, origin, side="right")
-    start_limit = np.interp(origin, grid, envelope)
 
     def feasible(end):
         stop = np.searchsorted(grid, end, side="left")
@@ -206,6 +209,7 @@ def cyclic_speed_squared(
     if local:
         peak_acceleration = acceleration.max(axis=0)
         peak_braking = braking.max(axis=0)
+        slowing = acceleration.min(axis=0) < 0
     for sweep in range(1, count + 1):
         change = 0.0
         for direction, edges, envelope in (
@@ -218,7 +222,9 @@ def cyclic_speed_squared(
                     (edge, following) if direction == 1 else (following, edge)
                 )
                 if local:
-                    if w[target] <= w[origin]:
+                    if w[target] <= w[origin] and not (
+                        direction == 1 and slowing[edge]
+                    ):
                         continue
                     peak = (
                         peak_acceleration[edge]
@@ -263,8 +269,15 @@ def solve_profile(
     *,
     local=False,
     envelope_type=ForceEnvelope,
+    slowing=False,
 ):
-    """Solve on a periodic grid with endpoint and midpoint force envelopes."""
+    """Solve on a periodic grid with endpoint and midpoint force envelopes.
+
+    ``slowing`` admits speeds that full power cannot hold, as on a steep climb.
+    Without it every speed must be sustainable, which historical plans assume.
+    """
+    if slowing and not local:
+        raise ValueError("Unsustainable speeds require the speed-local envelope")
     if ceiling is None:
         if not local:
             raise ValueError("An unpaced profile requires the speed-local envelope")
@@ -280,7 +293,13 @@ def solve_profile(
         ceil((ceiling - MIN_PLAN_SPEED_MPS) / speed_step) + 1,
     )
     envelope = envelope_type(line, speeds[:, None] ** 2, parameters, road)
-    connected = np.logical_and.accumulate(envelope.feasible(0, limits), axis=0)
+    # The acceleration nearest zero that the engine allows at each speed.
+    base = 0.0
+    if slowing:
+        for _ in range(4):
+            spare = envelope.drive * (1 - 1e-6) - envelope.evaluate(base)[3]
+            base = np.minimum(0.0, base + spare / parameters.mass_kg)
+    connected = np.logical_and.accumulate(envelope.feasible(base, limits), axis=0)
     allowed = connected.sum(axis=0) - 1
     if np.any(allowed < 0):
         station = line.station[np.flatnonzero(allowed < 0)[0]]
@@ -297,10 +316,10 @@ def solve_profile(
         high = np.full(connected.shape, limit)
         for _ in range(9):
             trial = (low + high) / 2
-            feasible = envelope.feasible(direction * trial, limits) & connected
+            feasible = envelope.feasible(base + direction * trial, limits) & connected
             low = np.where(feasible, trial, low)
             high = np.where(feasible, high, trial)
-        edges = edge_minimum(low)
+        edges = edge_minimum(direction * base + low)
         # Preserve the historical solver for existing recipes. The local solver
         # checks only the speeds traversed by each edge, including grid knots.
         return edges if local else np.minimum.accumulate(edges, axis=0)

@@ -217,6 +217,7 @@ def optimize_line(
         1.0,
         local=True,
         envelope_type=track_envelope(track),
+        slowing=True,
     )
     w = np.interp(
         grid.station,
@@ -303,6 +304,7 @@ def minimum_time_plan(
             planner.speed_step_mps,
             local=True,
             envelope_type=track_envelope(track),
+            slowing=True,
         )
         geometry = geometry_report(fine, audit_line, footprint)
         geometry.update(seam_report(seam.line(coefficients)))

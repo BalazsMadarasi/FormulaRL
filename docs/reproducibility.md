@@ -218,11 +218,12 @@ configuration. The first command reproduces the comparison of both profiles.
 wing states it was made with, and the checkpoint records the setting.
 
 ```powershell
-& $python -m scripts.limit_driver plan --drs --config configs/training/spa_cornering.toml --output-dir outputs/limit/drs/plan
-& $python -m scripts.limit_driver distill --drs --config configs/training/spa_cornering.toml --spa-plan outputs/limit/drs/plan/tyre-95/plan.npz --device cuda --output-dir outputs/limit/drs/distilled
+& $python -m scripts.limit_driver plan --drs --config configs/training/spa_cornering.toml --output-dir outputs/limit/climb/plan
+& $python -m scripts.limit_driver distill --drs --config configs/training/spa_cornering.toml --spa-plan outputs/limit/climb/plan/tyre-95/plan.npz --device cuda --output-dir outputs/limit/climb/distilled
 ```
 
-The measured plan for the calibrated car has SHA-256
+Plans made before the planner could slow down on climbs differ from what these
+commands now produce. The measured plan for the calibrated car, one of them, has SHA-256
 `00036d9da3e2f99facca996f226c6c3313ccb15b1e4fc8b897c5ac85be3c444d`.
 
 ## Numerical references and receipts

@@ -140,7 +140,37 @@ The plan gains 0.31 s on Kemmel and 0.10 s on the main straight. Its speed late 
 each zone is within about 2 km/h of the median qualifying lap (334 against 336 on
 Kemmel). Most of the remaining 1.9 s to that lap is elsewhere: 0.52 s just after
 Raidillon, which the car takes at 270 km/h against 304 measured, 0.47 s from La
-Source to Raidillon and 0.38 s from 4300 to 5300 m.
+Source to Raidillon and 0.38 s from 4300 to 5300 m. The next section corrects
+the Raidillon part.
+
+## Carrying speed up Raidillon
+
+All results above come from a speed solver that accepted only speeds the engine can
+hold. No car holds 310 km/h up the 15% climb. Qualifying laps arrive at 314 and
+lose about 10 km/h on the way up, while the planner braked to 262 first.
+Minimum-time plans may now slow down at full power. The car is unchanged.
+
+| Same car with DRS, 95% tyre use | Before | After |
+| --- | ---: | ---: |
+| Certified flying lap (s) | 102.858 | 102.140 |
+| Policy, finish line to finish line (s) | 102.988 | 102.268 |
+| Policy, development median (s) | 105.151 | 104.545 |
+| Policy, independent median (s) | 105.135 | 104.421 |
+| Policy speed at 1200 m, 304 measured (km/h) | 269 | 292 |
+
+The policy completed 26/26 development, 64/64 recovery and 40/40 independent cases.
+At 94% grip it completed 9/10 laps, against 10/10 before, and its smallest
+development clearance fell from 1.66 to 0.90 m.
+
+The cornering comparison used the same solver. With the correction, the unchanged
+cornering car's speed error falls from 13.88 to 11.79 km/h on calibration laps and
+from 14.42 to 12.28 on development laps. A repeated parameter scan ranks it within about
+2% of the best loss, so its parameters were kept. The holdout was not reopened.
+
+The car still loses about 10 km/h to the measured laps here. The plan bends to an
+8.7 per km curvature near 1120 m, which at the measured speed needs 6.4 g. The track
+edges there are an assumed 6 m from a centreline that follows telemetry, so this
+gap is not evidence for more grip.
 
 ## What the simulator supports
 

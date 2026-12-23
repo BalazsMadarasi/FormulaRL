@@ -272,6 +272,7 @@ def _audited_profile(
     *,
     local=False,
     envelope_type=ForceEnvelope,
+    slowing=False,
 ):
     profile = solve_profile(
         line,
@@ -282,6 +283,7 @@ def _audited_profile(
         step,
         local=local,
         envelope_type=envelope_type,
+        slowing=slowing,
     )
     for scale in (1.0, 0.998, 0.995, 0.99, 0.98, 0.96):
         candidate = _scaled_profile(profile, line, scale)
