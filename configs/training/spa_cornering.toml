@@ -1,0 +1,33 @@
+# Learned driving at the tyre limit on the vectorized simulator.
+# Used by scripts.limit_driver distill, then by scripts.train_agent for PPO.
+algorithm = "ppo"
+circuit = "spa"
+vehicle_profile = "cornering"
+spa_plan_path = "outputs/limit/cornering/plan/tyre-95/plan.npz"
+output_dir = "outputs/limit/cornering/ppo"
+timesteps = 40_000_000
+seed = 1171
+evaluation_seeds = [2101, 2102, 2103]
+device = "cpu"
+torch_threads = 4
+n_envs = 512
+vec_env = "batch"
+network_arch = [256, 256]
+learning_rate = 0.00003
+gamma = 0.998
+eval_every = 5_000_000
+checkpoint_every = 5_000_000
+time_limit_s = 300.0
+section_length_m = 2500.0
+randomize_start_station = true
+plan_start_fraction = 0.5
+normalize_observations = true
+reward_mode = "progress-v1"
+
+[ppo]
+n_steps = 128
+batch_size = 8192
+n_epochs = 4
+gae_lambda = 0.95
+clip_range = 0.1
+policy_std = 0.02
