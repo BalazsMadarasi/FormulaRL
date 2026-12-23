@@ -24,6 +24,8 @@ To show another lap, pass its trajectory to the exporter and reload the page. Th
 
 ## Controls
 
+The corner readout shows the recorded throttle and brake inputs in percent, the speed and the lap time.
+
 Pick a camera at the bottom of the screen: Chase, Onboard, Trackside or Helicopter. Keys `1` to `4` do the same, `C` steps through them and Space pauses. The camera buttons fade when the pointer rests. There are no graphics settings: the viewer lowers its resolution by itself when frames take longer than 21 ms.
 
 ## Rendering

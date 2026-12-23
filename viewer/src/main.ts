@@ -29,6 +29,14 @@ async function main() {
   const film = pipeline(renderer, world, cameras.camera);
   const frame = makeFrame();
   const speed = get('speed'), clock = get('clock');
+  const pedals = (['throttle', 'brake'] as const).map(name => {
+    const row = get(name), percent = row.querySelector('.percent')!;
+    return () => {
+      const pressed = frame.values[name];
+      row.style.setProperty('--pressed', String(pressed ?? 0));
+      percent.textContent = pressed === null ? '–' : `${Math.round(pressed * 100)}%`;
+    };
+  });
   const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-view]')];
 
   function show(view: View) {
@@ -84,6 +92,7 @@ async function main() {
     cameras.cut = false;
     speed.textContent = String(Math.round((frame.values.speed ?? 0) * 3.6));
     clock.textContent = lapTime(time);
+    for (const update of pedals) update();
   }
 
   let previous = 0, slow = 0, frames = 0;

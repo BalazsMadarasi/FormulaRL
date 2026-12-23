@@ -9,7 +9,13 @@
   </head>
   <body>
     <canvas id="scene" aria-label="A Formula car driving a lap of Spa-Francorchamps"></canvas>
-    <p class="readout"><span id="speed">0</span><span class="unit">km/h</span><span id="clock">0:00.0</span></p>
+    <div class="readout">
+      <dl class="pedals">
+        <div id="throttle"><dt>Throttle</dt><dd class="bar"></dd><dd class="percent">0%</dd></div>
+        <div id="brake"><dt>Brake</dt><dd class="bar"></dd><dd class="percent">0%</dd></div>
+      </dl>
+      <p><span id="speed">0</span><span class="unit">km/h</span><span id="clock">0:00.0</span></p>
+    </div>
     <nav class="views" aria-label="Camera">
       <button type="button" data-view="chase" aria-pressed="true">Chase</button>
       <button type="button" data-view="onboard" aria-pressed="false">Onboard</button>
