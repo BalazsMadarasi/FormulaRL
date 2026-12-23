@@ -1,6 +1,9 @@
 import * as T from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { instanceBatch, fixtures, type tracksideMaterials } from './fixtures';
-import type { Structure } from './scenery';
+import type { Structure } from './buildings';
+import { glazing, weathered } from './materials';
+import { ownColours, parkedCar, transporter } from './traffic';
 
 // Local metres along the photographed pit roof. The lane centre and the
 // hairpin are traced visually, with clearance for the reconstructed edge.
@@ -210,11 +213,14 @@ export function hairpinBarrier(sample: (x: number, z: number) => number | undefi
 export function paddock(sample: (x: number, z: number) => number | undefined,
                         permanent: T.Group, operations: T.Group, race: T.Group) {
   const structures = instanceBatch(permanent, 'Paddock and support buildings');
-  const service = instanceBatch(operations, 'Transporters and support vehicles');
+  const panes = instanceBatch(permanent, 'Paddock windows');
+  const service = instanceBatch(operations, 'Support vehicles');
+  const lorries = instanceBatch(operations, 'Transporters', transporter());
+  const cars = instanceBatch(race, 'Parked cars', parkedCar());
   const events = instanceBatch(race, 'Paddock hospitality and parking');
-  const wheels = instanceBatch(operations, 'Transporter wheels', new T.CylinderGeometry(0.5, 0.5, 1, 12));
-  const steel = '#424b52', glass = '#304858', ivory = '#deded4', rubber = '#202226';
-  const coats = ['#d4d7d1', '#657686', '#a84334', '#e7e5df', '#272e3a'];
+  const wheels = instanceBatch(operations, 'Support vehicle wheels', new T.CylinderGeometry(0.5, 0.5, 1, 12));
+  const steel = '#3b4044', glass = '#1b2329', ivory = '#d8d7ce', rubber = '#202226';
+  const coats = ['#d4d7d1', '#5c6670', '#7f2620', '#e7e5df', '#16191d', '#8f9598', '#1c2c48', '#2a2d30'];
   function site(x: number, z: number, angle = 0) {
     const wx = cos * x + sin * z, wz = cos * z - sin * x;
     const y = sample(wx, wz);
@@ -247,7 +253,7 @@ export function paddock(sample: (x: number, z: number) => number | undefined,
     for (const [i, lens] of ['#264439', '#5a4123', '#5e2821'].entries())
       structures.add(base, lens, 0, 2.66 + 0.32 * i, 0.18, 0.25, 0.25, 0.05);
     if (z > -100) {
-      const disk = new T.Mesh(new T.CircleGeometry(0.39, 32), new T.MeshBasicMaterial({ map: limit }));
+      const disk = new T.Mesh(new T.CircleGeometry(0.39, 32), new T.MeshStandardMaterial({ map: limit }));
       disk.position.set(0, 1.9, 0.1);
       disk.applyMatrix4(base);
       permanent.add(disk);
@@ -280,13 +286,24 @@ export function paddock(sample: (x: number, z: number) => number | undefined,
     const base = site(x, z, angle);
     if (!base) continue;
     structures.add(base, '#979997', 0, height / 2 - 2, 0, width, height + 4, length);
-    structures.add(base, glass, 0, height - 1.65, 0, width + 0.22, 2.19, length + 0.04);
+    panes.add(base, '#ffffff', 0, height - 1.65, 0, width + 0.22, 2.19, length + 0.04);
+    structures.add(base, steel, 0, height - 2.79, 0, width + 0.34, 0.12, length + 0.16);
     structures.add(base, steel, 0, height - 0.38, 0, width + 0.78, 0.42, length + 0.3);
     structures.add(base, '#adb1ad', 0, height, 0, width + 1.1, 0.36, length + 0.35);
     for (const side of [-1, 1]) {
       for (let i = 0; i < length; i += 3.5) {
         structures.add(base, steel, side * (width / 2 + 0.12), height - 1.65, i - length / 2, 0.18, 2.45, 0.14);
       }
+      // Roller doors with frames, and downpipes at the corners.
+      for (let i = -Math.floor(length / 12); i <= Math.floor(length / 12); i++) {
+        structures.add(base, steel, side * (width / 2 + 0.03), 1.45, i * 5.6, 0.1, 3.1, 3.5);
+        structures.add(base, '#8f9391', side * (width / 2 + 0.07), 1.4, i * 5.6, 0.08, 2.9, 3.2);
+      }
+      for (const end of [-1, 1]) structures.add(base, '#8b8f90', side * (width / 2 + 0.1), height / 2, end * (length / 2 - 0.25), 0.1, height, 0.1);
+    }
+    for (let i = 0; i < length / 14; i++) {
+      structures.add(base, '#9a9d9b', width * (i % 2 ? 0.2 : -0.18), height + 0.62, (i + 0.5) * 13 - length / 2, 2.2, 0.95, 1.5);
+      structures.add(base, steel, width * (i % 2 ? 0.2 : -0.18), height + 1.12, (i + 0.5) * 13 - length / 2, 1.1, 0.08, 1.1);
     }
     if (height > 9) {
       structures.add(base, steel, 0, height + 3, 0, 0.22, 6, 0.22);
@@ -298,19 +315,7 @@ export function paddock(sample: (x: number, z: number) => number | undefined,
     if (i % 7 === 0 || i % 11 === 0) continue;
     const base = site(32.4, -292 + i * 4.5);
     if (!base) continue;
-    const color = coats[Math.floor(i / 3) % coats.length];
-    service.add(base, rubber, 0, 0.69, 0, 11.6, 0.44, 2.34);
-    service.add(base, color, -1.24, 2.33, 0, 10.4, 2.93, 2.58);
-    service.add(base, color, 5.34, 1.87, 0, 2.34, 2.82, 2.47);
-    service.add(base, glass, 5.76, 2.32, 0, 1.61, 0.94, 2.53);
-    service.add(base, steel, 6.53, 1.14, 0, 0.1, 0.83, 2.16);
-    for (const side of [-1, 1]) {
-      service.add(base, '#bfda4c', -1.24, 1.54, side * 1.3, 10.4, 0.18, 0.035);
-      service.add(base, ivory, 6.58, 0.85, side * 0.96, 0.13, 0.2, 0.43);
-      for (const axle of [-4.6, -3.4, 3.12, 5.58]) {
-        wheels.add(base, rubber, axle, 0.43, side * 1.07, 1, 0.42, 1, Math.PI / 2);
-      }
-    }
+    lorries.add(base, coats[[0, 3, 4, 0, 6, 3, 5, 1][Math.floor(i / 3) % 8]], 0, 0, 0, 1, 1, 1);
   }
 
   for (const [x, z, emergency] of [[4, -318, true], [13, -320, true], [19, -47, false]] as const) {
@@ -329,11 +334,17 @@ export function paddock(sample: (x: number, z: number) => number | undefined,
       if (i % 9 === 4) continue;
       const base = site(x + Math.sin(angle) * i * 2.86, z + Math.cos(angle) * i * 2.86, angle);
       if (!base) continue;
-      const color = coats[(i * 13 + count) % coats.length];
-      events.add(base, rubber, 0, 0.24, 0, 3.4, 0.58, 1.65);
-      events.add(base, color, 0, 0.62, 0, 4.43, 0.69, 1.85);
-      events.add(base, glass, -0.2, 1.14, 0, 2.72, 0.55, 1.65);
-      events.add(base, color, -0.2, 1.46, 0, 2.45, 0.12, 1.66);
+      // Stand each car on the slope, and leave out banks nobody would park on.
+      const origin = new T.Vector3().setFromMatrixPosition(base);
+      const right = new T.Vector3().setFromMatrixColumn(base, 0), ahead = new T.Vector3().setFromMatrixColumn(base, 2);
+      const height = (axis: T.Vector3, d: number) => sample(origin.x + axis.x * d, origin.z + axis.z * d) ?? NaN;
+      right.y = (height(right, 1.35) - height(right, -1.35)) / 2.7;
+      ahead.y = (height(ahead, 0.8) - height(ahead, -0.8)) / 1.6;
+      if (!(Math.hypot(right.y, ahead.y) < 0.2)) continue;
+      const up = ahead.clone().cross(right).normalize();
+      right.normalize();
+      base.makeBasis(right, up, right.clone().cross(up)).setPosition(origin);
+      cars.add(base, coats[(i * 13 + count + i * i) % coats.length], 0, 0, 0, i % 2 ? 1 : -1, 1, i % 2 ? 1 : -1);
     }
   }
   for (const [x, z] of [[-22,-503],[-10,-500],[27,-471],[39,-464],[67,52],[70,66],[77,78]]) {
@@ -360,7 +371,33 @@ export function paddock(sample: (x: number, z: number) => number | undefined,
       }
     }
   }
-  structures.finish();
+  const built = structures.finish(), windows = panes.finish();
+  if (built) weathered(built.material, true);
+  if (windows) windows.material = glazing(2.2, 'vRise.x');
+  const fleet = lorries.finish();
+  ownColours(fleet);
+  if (fleet) {
+    // Lettering on both flanks of every trailer, in a grey that reads on any coat.
+    const artwork = document.createElement('canvas');
+    artwork.width = 1024;
+    artwork.height = 256;
+    const pen = artwork.getContext('2d')!;
+    pen.font = 'italic 900 170px Arial';
+    pen.textAlign = 'center';
+    pen.fillStyle = '#8b9094';
+    pen.fillText('FormulaRL', 512, 180, 900);
+    pen.fillStyle = '#e0531f';
+    pen.fillRect(70, 218, 880, 14);
+    const map = new T.CanvasTexture(artwork);
+    map.colorSpace = T.SRGBColorSpace;
+    map.anisotropy = 8;
+    const flank = new T.PlaneGeometry(8.4, 2.1).translate(-1.3, 2.45, 1.29);
+    const lettering = new T.InstancedMesh(mergeGeometries([flank, flank.clone().rotateY(Math.PI).translate(-2.6, 0, 0)]),
+      new T.MeshStandardMaterial({ map, alphaTest: 0.4, roughness: 0.4 }), fleet.count);
+    lettering.instanceMatrix.copy(fleet.instanceMatrix);
+    operations.add(lettering);
+  }
+  ownColours(cars.finish());
   events.finish();
   wheels.finish();
   service.finish();
@@ -432,7 +469,8 @@ export function pitStraight(road: Float32Array, materials: ReturnType<typeof tra
     }
   }
   consoles.finish();
-  wall.finish();
+  const cast = wall.finish();
+  if (cast) weathered(cast.material);
   return group;
 }
 

@@ -19,7 +19,7 @@ function meshMaterial() {
   ctx.stroke();
   const map = new T.CanvasTexture(canvas);
   map.wrapS = map.wrapT = T.RepeatWrapping;
-  const material = new T.MeshBasicMaterial({
+  const material = new T.MeshStandardMaterial({
     map, transparent: true, depthWrite: false, opacity: 0.72, side: T.DoubleSide,
   });
   material.forceSinglePass = true;
@@ -41,15 +41,15 @@ function boardMaterial(distance: number) {
   ctx.fillText(String(distance), 128, 102);
   const map = new T.CanvasTexture(canvas);
   map.colorSpace = T.SRGBColorSpace;
-  return new T.MeshBasicMaterial({ map });
+  return new T.MeshStandardMaterial({ map, roughness: 0.7 });
 }
 
 export function tracksideMaterials() {
   return {
     fence: meshMaterial(),
     boards: [boardMaterial(100), boardMaterial(50)],
-    metal: new T.MeshLambertMaterial({ color: '#596161' }),
-    rubber: new T.MeshLambertMaterial({ color: '#363638' }),
+    metal: new T.MeshStandardMaterial({ color: '#596161' }),
+    rubber: new T.MeshStandardMaterial({ color: '#363638' }),
   };
 }
 
@@ -174,7 +174,7 @@ export function instanceBatch(parent: T.Group, name: string, geometry: T.BufferG
     },
     finish() {
       if (!transforms.length) return;
-      const mesh = new T.InstancedMesh(geometry, new T.MeshLambertMaterial(), transforms.length);
+      const mesh = new T.InstancedMesh(geometry, new T.MeshStandardMaterial(), transforms.length);
       mesh.name = name;
       mesh.receiveShadow = true;
       transforms.forEach((transform, i) => {
@@ -215,7 +215,7 @@ export function circuitPosts(parent: T.Group, road: Float32Array,
   map.anisotropy = 4;
 
   const panels = new T.InstancedMesh(new T.PlaneGeometry(19.2, 2.4),
-    new T.MeshBasicMaterial({ map }), bridges.length);
+    new T.MeshStandardMaterial({ map, roughness: 0.7 }), bridges.length);
   panels.name = 'FormulaRL bridge panels';
   parent.add(panels);
   function station(row: number) {

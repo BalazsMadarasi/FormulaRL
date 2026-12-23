@@ -1,5 +1,7 @@
 import * as T from 'three';
-import type { GraphicsPreset, Imagery, Structure } from './scenery';
+import type { Imagery, Structure } from './buildings';
+import { distantMaterial, woods } from './ground';
+import { matte } from './materials';
 
 type Height = (x: number, z: number) => number | undefined;
 
@@ -8,77 +10,82 @@ function sequence(seed: number) {
 }
 
 // Each draw covers a short section of verge. Wind and the distance fade
-// operate on the blade tips only, so the roots stay fixed during a seek.
-export function vergesideGrass(shoulders: T.Mesh[], rows: number, clock: { value: number }) {
-  const radius = { value: 65 };
+// operate on the blade tips only, so the roots stay fixed.
+export function vergesideGrass(shoulder: T.Mesh, rows: number, clock: { value: number }) {
+  const radius = 85, density = 44;
   const patches: { mesh: T.InstancedMesh; bounds: T.Sphere }[] = [];
   const shape = new T.BufferGeometry();
-  const vertices: number[] = [];
-  for (let i = 0; i < 9; i++) {
-    const a = i * 2.4, x = Math.cos(a) * 0.19, z = Math.sin(a) * 0.19;
-    vertices.push(x - z * 0.16, -0.07, z + x * 0.16, x + z * 0.16, -0.07, z - x * 0.16,
-      x * 1.53, 0.44 + (i % 5) * 0.14, z * 1.53);
+  const vertices: number[] = [], normals: number[] = [];
+  for (let i = 0; i < 11; i++) {
+    const a = i * 2.4, r = 0.05 + 0.19 * Math.sqrt(i / 11);
+    const x = Math.cos(a) * r, z = Math.sin(a) * r, w = 0.011, lean = 0.05 + 0.05 * (i % 4);
+    const dx = Math.cos(a * 1.7) * w, dz = Math.sin(a * 1.7) * w;
+    vertices.push(x - dx, -0.07, z - dz, x + dx, -0.07, z + dz,
+      x + Math.cos(a) * lean, 0.44 + (i % 5) * 0.14, z + Math.sin(a) * lean);
+    // Blades share the light of the turf below them, not of their thin sides.
+    for (let j = 0; j < 3; j++) normals.push(Math.cos(a) * 0.3, 1, Math.sin(a) * 0.3);
   }
   shape.setAttribute('position', new T.Float32BufferAttribute(vertices, 3));
-  const material = new T.MeshBasicMaterial({ side: T.DoubleSide });
+  shape.setAttribute('normal', new T.Float32BufferAttribute(normals, 3));
+  const material = new T.MeshStandardMaterial({ roughness: 1, side: T.DoubleSide });
   material.onBeforeCompile = shader => {
     shader.uniforms.windTime = clock;
-    shader.uniforms.radius = radius;
-    shader.vertexShader = 'uniform float windTime, radius;\n' + shader.vertexShader
+    shader.vertexShader = 'uniform float windTime;\n' + shader.vertexShader
       .replace('#include <begin_vertex>', `
         #include <begin_vertex>
         vec3 root = instanceMatrix[3].xyz;
-        float fade = 1.0 - smoothstep(radius * 0.56, radius, length(cameraPosition - root));
+        float fade = 1.0 - smoothstep(${(radius * 0.45).toFixed(1)}, ${radius.toFixed(1)}, length(cameraPosition - root));
         transformed.y = transformed.y * fade - (1.0 - fade) * 0.25;
         transformed.x += 0.07 * fade * max(0.0,position.y) * sin(dot(root.xz,vec2(0.4,0.2))-windTime*2.7);
-        vColor *= 0.53 + 0.76 * position.y;
+        vColor *= 0.5 + 0.95 * max(0., position.y);
       `);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
+      'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal;');
+    matte(shader, 0.2);
   };
-  for (const shoulder of shoulders) {
-    const rng = sequence(2486);
-    const pos = shoulder.geometry.getAttribute('position'), zone = shoulder.geometry.getAttribute('runoff');
-    const stride = pos.count / (2 * rows);
-    const dummy = new T.Object3D(), color = new T.Color(), target = new T.Vector3();
-    for (let start = 0; start < rows; start += 64) {
-      const mesh = new T.InstancedMesh(shape, material, 64 * 2 * 18);
-      let n = 0;
-      for (let row = start; row < Math.min(rows - 1, start + 64); row++) {
-        if (row < 440 || row > rows - 240) continue;
-        for (const side of [0, 1]) {
-          const index = (side * rows + row) * stride;
-          if (zone.getX(index) + zone.getY(index) + zone.getW(index) > 0.05) continue;
-          for (let j = 0; j < 18; j++) {
-            const column = 2 + Math.floor(rng() * 3);
-            const k = index + column, t = rng(), u = rng();
-            dummy.position.fromBufferAttribute(pos, k).lerp(target.fromBufferAttribute(pos, k + 1), t);
-            const next = target.fromBufferAttribute(pos, k + stride);
-            next.x += (pos.getX(k + stride + 1) - next.x) * t;
-            next.y += (pos.getY(k + stride + 1) - next.y) * t;
-            next.z += (pos.getZ(k + stride + 1) - next.z) * t;
-            dummy.position.lerp(next, u);
-            const height = (column === 2 ? 0.095 : 0.17) * (0.66 + rng() * 0.88);
-            dummy.rotation.y = rng() * Math.PI;
-            dummy.scale.set(0.76, height, 0.76);
-            dummy.updateMatrix();
-            mesh.setMatrixAt(n, dummy.matrix);
-            const shade = 0.74 + rng() * 0.53;
-            color.setRGB(0.124 * shade, 0.182 * shade, 0.046 * shade);
-            mesh.setColorAt(n++, color);
-          }
+  const rng = sequence(2486);
+  const pos = shoulder.geometry.getAttribute('position'), zone = shoulder.geometry.getAttribute('runoff');
+  const stride = pos.count / (2 * rows);
+  const dummy = new T.Object3D(), color = new T.Color(), target = new T.Vector3();
+  for (let start = 0; start < rows; start += 32) {
+    const mesh = new T.InstancedMesh(shape, material, 32 * 2 * density);
+    let n = 0;
+    for (let row = start; row < Math.min(rows - 1, start + 32); row++) {
+      if (row < 440 || row > rows - 240) continue;
+      for (const side of [0, 1]) {
+        const index = (side * rows + row) * stride;
+        if (zone.getX(index) + zone.getY(index) + zone.getW(index) > 0.05) continue;
+        for (let j = 0; j < density; j++) {
+          const t = rng(), u = rng(), edge = rng() < 0.3;
+          const column = edge ? 0 : 1 + Math.floor(rng() * 4);
+          const across = edge ? 0.3 + 0.7 * t : t;
+          const k = index + column;
+          dummy.position.fromBufferAttribute(pos, k).lerp(target.fromBufferAttribute(pos, k + 1), across);
+          const next = target.fromBufferAttribute(pos, k + stride);
+          next.x += (pos.getX(k + stride + 1) - next.x) * across;
+          next.y += (pos.getY(k + stride + 1) - next.y) * across;
+          next.z += (pos.getZ(k + stride + 1) - next.z) * across;
+          dummy.position.lerp(next, u);
+          const height = (edge ? 0.06 : column < 3 ? 0.085 : 0.16) * (0.6 + rng());
+          dummy.rotation.y = rng() * Math.PI * 2;
+          dummy.scale.set(1.15, height, 1.15);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(n, dummy.matrix);
+          const shade = 0.75 + rng() * 0.55, dry = rng() ** 3;
+          color.setRGB((0.062 + 0.11 * dry) * shade, (0.088 + 0.07 * dry) * shade, (0.026 + 0.03 * dry) * shade);
+          mesh.setColorAt(n++, color);
         }
       }
-      if (!n) continue;
-      mesh.count = n;
-      mesh.computeBoundingSphere();
-      patches.push({ mesh, bounds: mesh.boundingSphere! });
-      shoulder.add(mesh);
     }
+    if (!n) continue;
+    mesh.count = n;
+    mesh.receiveShadow = true;
+    mesh.computeBoundingSphere();
+    patches.push({ mesh, bounds: mesh.boundingSphere! });
+    shoulder.add(mesh);
   }
-  return (position: T.Vector3, quality: GraphicsPreset, enabled: boolean) => {
-    radius.value = { low: 0, medium: 42, high: 73, ultra: 95 }[quality];
-    for (const { mesh, bounds } of patches) {
-      mesh.visible = enabled && radius.value > 0 && bounds.distanceToPoint(position) < radius.value;
-    }
+  return (position: T.Vector3) => {
+    for (const { mesh, bounds } of patches) mesh.visible = bounds.distanceToPoint(position) < radius;
   };
 }
 
@@ -184,28 +191,6 @@ export function canopyMask(data: Float32Array, imagery: Imagery) {
   return new T.CanvasTexture(mask);
 }
 
-// One continuous field pattern spans both meshes. Warp the boundaries at
-// multiple scales so the outer relief never inherits the radial tessellation.
-export const countryside = `
-  float parcel(vec2 p) {
-    vec3 n = fract(p.xyx * vec3(.1031,.1030,.0973));
-    n += dot(n,n.yzx+33.33);
-    return fract((n.x+n.y)*n.z);
-  }
-  float landNoise(vec2 p) {
-    vec2 i = floor(p), f = smoothstep(vec2(0.),vec2(1.),fract(p));
-    return mix(mix(parcel(i),parcel(i+vec2(1,0)),f.x),
-               mix(parcel(i+vec2(0,1)),parcel(i+vec2(1)),f.x),f.y);
-  }
-  vec3 countryside(vec2 p) {
-    float grain = landNoise(p*.073);
-    float cover = landNoise(p*.0031)*.52 + landNoise(p*.0087)*.30
-                + landNoise(p*.019)*.13 + grain*.05;
-    float woods = smoothstep(.29,.425,cover);
-    return mix(vec3(.096,.126,.063),vec3(.023,.042,.034),woods)*(.64+.42*grain+.31*cover);
-  }
-`;
-
 // Concentric strips share the original five-metre perimeter exactly. The
 // outer samples use the independent 16 m SPW overview in EPSG:3812.
 export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height, datum: number) {
@@ -251,14 +236,25 @@ export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height
 
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const surface = new T.MeshLambertMaterial();
-  surface.onBeforeCompile = shader => {
-    shader.vertexShader = 'varying vec2 site;\n' + shader.vertexShader.replace('#include <begin_vertex>',
-      '#include <begin_vertex>\nsite = position.xz;');
-    shader.fragmentShader = 'varying vec2 site;\n' + countryside + shader.fragmentShader
-      .replace('#include <color_fragment>', 'diffuseColor.rgb = countryside(site);');
-  };
-  const mesh = new T.Mesh(geometry, surface);
+  const mesh = new T.Mesh(geometry, distantMaterial());
+
+  // Plant the woods that the ground map shows, seated on the triangles.
+  const random = sequence(922);
+  const trees: number[] = [];
+  const at = (k: number) => new T.Vector3(positions[k * 3], positions[k * 3 + 1], positions[k * 3 + 2]);
+  for (let ring = 1; ring < 18; ring++) for (let i = 0; i < n; i++) {
+    const p = at((ring - 1) * n + i), q = at((ring - 1) * n + (i + 1) % n), r = at(ring * n + i), s = at(ring * n + (i + 1) % n);
+    if (!Number.isFinite(p.y + q.y + r.y + s.y)) continue;
+    const area = Math.abs((s.x - p.x) * (r.z - q.z) - (s.z - p.z) * (r.x - q.x)) / 2;
+    let expected = area / (ring < 9 ? 85 : ring < 14 ? 150 : 260) + random();
+    while (--expected > 0) {
+      const u = random(), v = random();
+      const a = p.clone().lerp(q, u), b = r.clone().lerp(s, u);
+      a.lerp(b, v);
+      if (woods(a.x, a.z) < 0.35 + 0.5 * random()) continue;
+      trees.push(a.x, a.y - 0.5, a.z, 14 + 12 * random(), random(), random());
+    }
+  }
   // Approximate village silhouettes along the NW approach. Reuse a single
   // pitched-roof prism, seating each house on the actual triangulated slope.
   const houses = new T.BufferGeometry();
@@ -278,8 +274,8 @@ export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height
   houses.setAttribute('position',new T.Float32BufferAttribute(facade,3));
   houses.setAttribute('color',new T.Float32BufferAttribute(tones,3));
   houses.computeVertexNormals();
-  const village = new T.InstancedMesh(houses,new T.MeshLambertMaterial({vertexColors:true}),120);
-  const random = sequence(922), transform = new T.Object3D();
+  const village = new T.InstancedMesh(houses,new T.MeshStandardMaterial({vertexColors:true}),120);
+  const transform = new T.Object3D();
   const ray = new T.Raycaster(new T.Vector3(),new T.Vector3(0,-1,0));
   let count = 0;
   for (let i=0;i<120;i++) {
@@ -297,5 +293,5 @@ export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height
   village.count = count;
   mesh.add(village);
   mesh.name = 'Ardennes horizon';
-  return mesh;
+  return { mesh, trees: new Float32Array(trees) };
 }

@@ -1,6 +1,6 @@
 # FormulaRL Spa viewer
 
-The viewer opens the provisional Spa simulation corridor and a recorded conventional lap. It reads exported geometry and trajectories in the browser. The simulation and model inference stay in Python.
+A browser film of one recorded lap of Spa-Francorchamps. It opens on the car, drives the lap and starts over. The simulation and model inference stay in Python.
 
 ## Install and launch
 
@@ -16,82 +16,42 @@ Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The launcher uses the exist
 
 The exporter writes road meshes, terrain, the selected replay, a mipmapped aerial atlas source, tree instances and a manifest to the ignored `viewer/public/data` directory. Run the same command after changing the default replay or updating the local source cache. The manifest lists available assets and their coverage. `--dtm-dir` and `--scenery-dir` select alternate local source folders. Use `--no-scenery` for the plain DTM, `--no-terrain` for just the road and replay, or `--output outputs/spa_viewer/export-check` for a separate export.
 
-## Camera and playback controls
+To show another lap, pass its trajectory to the exporter and reload the page. The lap shown for the corrected car comes from this command.
 
-| Mode | Controls |
-| --- | --- |
-| **Orbit** · `1` | Drag to rotate. Right-drag to pan. Scroll to zoom toward the cursor. Double-click road or terrain to focus. |
-| **Free flight** · `2` | Click the scene or **Capture mouse**. Use the mouse to look, WASD to move horizontally, Q to descend, E to climb, and Shift for 4× movement speed. Esc releases the pointer. Adjust speed with the flight slider while the pointer is free. |
-| **Chase** · `3` | Follows the recorded vehicle pose. Use the follow distance slider to change the gap. |
-| **Cockpit** · `4` | Follows the recorded forward and normal vectors from a generic driver viewpoint. |
-| **Overview** · `R` | Restores the full-circuit orbit. |
-| **HUD** · `H` | Toggles the telemetry panel and minimap. |
+```powershell
+& .\.venv\Scripts\python.exe -m scripts.export_spa_viewer --replay outputs/limit/cornering/policy/independent/part2/seed_70261002.csv
+```
 
-Use **Play** or Space, the timeline, and the 0.25×–4× rate menu. The circular arrow returns to the start, and `[` and `]` step by recorded sample. Pause to inspect any camera. The conventional replay uses the CSV sample clock, ending at 200.610 s. Its separate 200.601202 s result is the simulator's interpolated finish-line crossing from the validation summary.
+## Controls
 
-The **Layers** menu controls terrain, road banking, boundary evidence, historic LiDAR support, recorded trajectory, and elevation coloring. Coral segments on the boundary layers flag the existing registration conflict. The historical support line marks stations where adjacent LiDAR fits exist, while **Historical bank sensitivity** switches the road mesh to the model's supported historical-informed crossfall and taper.
+Pick a camera at the bottom of the screen: Chase, Onboard, Trackside or Helicopter. Keys `1` to `4` do the same, `C` steps through them and Space pauses. The camera buttons fade when the pointer rests. There are no graphics settings: the viewer lowers its resolution by itself when frames take longer than 21 ms.
 
-## Graphics
+## Rendering
 
-| Preset | Render scale | Tree detail by batch distance | Texture anisotropy cap | Dynamic shadows |
-| --- | ---: | --- | ---: | --- |
-| Low | 80% | Simplified through 480 m | 2× | Off |
-| Medium | 100% | Detailed within 150 m, simplified through 950 m | 4× | On |
-| High (default) | 100% | Detailed within 210 m, simplified through 1,500 m | 8× | On |
+- One sky photograph supplies the background, the ambient light and the reflections. The sun light is placed where the photograph shows the sun, with two nested shadow maps around the car.
+- Asphalt, turf, gravel and forest floor use photographed surfaces with relief. The aerial photograph decides where each appears. Rubber darkens the line that the replayed car drives.
+- Trees are scanned models baked into images from eight sides and two elevations, with normals so that they react to the sun. They cast and receive shadows.
+- The image passes add contact shading, camera and vehicle motion blur, light bloom and an AgX film curve.
 
-Use **Graphics** to switch imagery, vegetation, illustrative trackside scenery and vehicle shadows independently. Changing quality reapplies the preset's shadow default. Turning off the historical DTM also hides its imagery, trees and buildings. In **Layers**, **Scientific overlays** hides or restores the selected provenance and elevation layers together. The recorded trajectory has a separate toggle.
-
-## Load another replay
-
-Click **Open replay CSV** and select a Spa validation trace such as `outputs/spa_simulation/validation/section-eau-rouge.csv`, or a Spa PPO/SAC assessment trajectory such as `outputs/training/evaluation/spa-500k-best/seed_3101.csv` when it is available. The file is read locally. Match the banking toggle to the surface used by the episode. **Restore default** brings back the exported replay and its banking configuration.
-
-Both CSV formats carry timestamps, XYZ, recorded orientation, and whatever telemetry the producer provides. For Spa policy evaluation, the viewer reconstructs the forward vector from the recorded XY heading and vertical component. The HUD labels per-control minimum axle loads when the episode exports minima. Blank fields display as a dash. If evaluation explicitly flags a missing projection, the car is hidden for that part of the trace and follow cameras hold the last valid pose. The outcome and endpoint marker show the recorded result. Uploaded CSVs lack a trusted geometry fingerprint, so use replays from the same geometry version and coordinate frame.
-
-To make a trajectory the bundled default, pass it to the exporter as `--replay path/to/trajectory.csv`. The default validation export also checks the sibling summary for a matching trajectory checksum, lap time and banking mode when available.
+Colours, car livery, weather, crowd, buildings and tree species are illustrative. None of it reaches the simulation.
 
 ## Geometry and terrain
 
 - The exporter loads `spa_v1.npz` through `SpaTrack.load`, which verifies its SHA-256 against the versioned manifest. It samples both road configurations at up to 1.5 m intervals, adds provenance transitions from the station table and evaluates asymmetric limits and analytic normals. The rendered seam repeats the first cross-section. Positions are rebased and mapped from simulation XYZ to Three.js `(X, Z, −Y)` in metres. [Simulation geometry and provenance](../docs/track_reconstruction.md)
-- Boundary colors indicate September 2024 paint re-intersections, interpolation, and nominal assumptions, including transitions. The separate historical support layer is derived from the available February–March 2022 LiDAR station fit table. [Historical LiDAR reconstruction](../docs/track_reconstruction.md)
+- The export also stores which boundary samples come from September 2024 paint, interpolation or nominal assumptions. The viewer does not draw them. The historical support flags are derived from the available February–March 2022 LiDAR station fit table. [Historical LiDAR reconstruction](../docs/track_reconstruction.md)
 - The paint evidence comes from SPW orthophotography (CC BY 4.0), and the existing provisional registration used route geometry © OpenStreetMap contributors. [SPW orthophoto catalogue](https://geoportail.wallonie.be/catalogue/a12b5915-e56e-4827-8e4c-1f774934a2b1.html) · [OpenStreetMap attribution and licence](https://www.openstreetmap.org/copyright)
 - The terrain uses the four cached SPW 2021–2022 bare-earth DTM rasters in EPSG:3812, redistributed as COGs by Mapterhorn. The exporter applies the registration from the simulation manifest, checks that it reproduces the station table eastings and northings, averages the source heights on a 5 m grid, and builds indexed tiles. Triangles with missing raster samples are omitted. DNG heights are lowered by the documented +0.954 m DNG-minus-telemetry fit as a visual approximation. The exporter also lowers terrain locally around the road to keep the surface clear. These changes apply to the terrain mesh. Data © Service public de Wallonie, CC BY 4.0. [SPW source catalogue](https://geoportail.wallonie.be/catalogue/a004e570-99d6-4fe5-b83d-49b774409278.html) · [Mapterhorn source recipe](https://github.com/mapterhorn/mapterhorn/tree/main/source-catalog/bewallonie) · [Registration and elevation comparison](../docs/track_reconstruction.md)
 
 ## Scenery and source attribution
 
-| Feature | Evidence and visual processing |
-| --- | --- |
-| Aerial drape | Six 1 September 2024 RGB clips in Lambert 72 reproject to the north-up Lambert 2008 DTM grid. The 2,154 × 3,072 atlas is about 0.85 m/texel, covers the complete corridor and 73.1% of the atlas rectangle. Five 18 April 2022 clips are eligible to fill gaps and lie within September coverage in this export. The renderer mipmaps the atlas, feathers coverage edges over 30 m and shades uncovered terrain with a procedural palette. The aerial imagery supplies the visible footprint of verges, gravel and paved runoff. |
-| Vegetation | Fifteen February–March 2022 corridor tiles, with source returns retained within 50 m of the registered circuit, are processed one at a time in 8 m cells. SPW class 4 vegetation returns 3.5–40 m above the contemporaneous DTM inform occupancy and an approximate upper canopy height. The export bin counts estimate canopy density and use a binned 85th percentile for height. Seeded placement and height variation yielded 2,040 trees on valid rendered terrain, with road clearance and buffered PICC paved polygons and building footprints excluded. Species, tree shapes and exact stem positions are illustrative. Outside the sampled corridor, distant canopy is visible in the aerial imagery. |
-| Trackside | September roof imagery locates three approximate models for the main pit building, main-straight grandstand and Raidillon grandstand. Ground height follows the visual DTM. Heights, seats, roof segmentation and facades are illustrative. Short graphics-only kerbs reference visible red-and-yellow areas at La Source, Eau Rouge/Raidillon and Les Combes. The red and yellow bands, width and road-relative placement are illustrative. |
-| Vehicle and lighting | A procedural asphalt microtexture and worn edge paint respond to sun and sky lighting. The generic Formula model adds wheel and wing detail, a visible cockpit halo and optional local shadows. Wheel steer follows recorded steering when available. Wheel rotation follows recorded pose-to-pose forward displacement, including when seeking. |
+Six 1 September 2024 RGB clips in Lambert 72 reproject to the north-up Lambert 2008 DTM grid. The 2,154 × 3,072 atlas is about 0.85 m/texel, covers the complete corridor and 73.1% of the atlas rectangle. Five 18 April 2022 clips are eligible to fill gaps and lie within September coverage in this export. It sets the broad ground cover and never appears directly.
+
+Fifteen February–March 2022 corridor tiles, with source returns retained within 50 m of the registered circuit, are processed one at a time in 8 m cells. SPW class 4 vegetation returns 3.5–40 m above the contemporaneous DTM inform occupancy and an approximate upper canopy height. The export bin counts estimate canopy density and use a binned 85th percentile for height. Seeded placement and height variation yielded 2,040 trees on valid rendered terrain, with road clearance and buffered PICC paved polygons and building footprints excluded. Species, tree shapes and exact stem positions are illustrative. Woods and fields beyond the survey are procedural.
+
+September roof imagery locates approximate models of the pit building, the main-straight grandstand and the Raidillon grandstand. Kerbs, barriers, bridges, marshal posts, paddock buildings, pit-lane markings and signals are illustrative props with no effect on the simulation.
 
 Orthophotos, classified LiDAR, DTM and PICC data © Service public de Wallonie under CC BY 4.0. The viewer reprojects, resamples, blends, shades and derives scenery from those inputs. The DTM clips came through the Mapterhorn redistribution. The provisional geographic fit uses © OpenStreetMap contributors under the ODbL. [September orthophotos](https://geoportail.wallonie.be/catalogue/a12b5915-e56e-4827-8e4c-1f774934a2b1.html) · [April orthophotos](https://geoportail.wallonie.be/catalogue/65a07fc7-b1d8-4bb3-b5c6-d0019a782097.html) · [Classified LiDAR](https://geoportail.wallonie.be/catalogue/ab14b035-c9b0-4c79-a2b6-36811fca96a1.html) · [PICC vectors](https://geoportail.wallonie.be/catalogue/b795de68-726c-4bdf-a62a-a42686aa5b6f.html) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [Local source inventory](../docs/track_reconstruction.md) · [OpenStreetMap licence](https://www.openstreetmap.org/copyright)
 
-The terrain uses an approximate vertical fit as described above. Photo edges, paint and adjacent pavement can visibly depart from the provisional road, particularly near the flagged registration conflict. The imagery and LiDAR represent different acquisition dates. Some low-angle views expose blurred aerial detail. Raw inspection retains the original rectangular footprint. Scenery models are visual only and carry no collision geometry or race-day survey validation.
+Run `python -m viewer.relief` from the repository root to reproduce `viewer/spa-relief.bin` from the four pinned [Mapterhorn Wallonia](https://github.com/mapterhorn/mapterhorn/tree/main/source-catalog/bewallonie) COGs. The 16 m overview is adapted from [2021–22 DTM data](https://geoportail.wallonie.be/catalogue/a004e570-99d6-4fe5-b83d-49b774409278.html) © Service public de Wallonie, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-## Scene controls
-
-**Layers → Inspect original terrain** restores the exported terrain positions and normals, switches both sets of verges to their ungraded versions and suppresses illustrative infrastructure, ground treatments and tree instances. The imagery, banking, trajectory and evidence controls remain independent. Leave inspection to restore your previous scenery choices. Turning off **Illustrative trackside scenery** also restores the original terrain and leaves tree visibility under your control.
-
-**Graphics → Circuit activity** selects Empty (architecture only), Testing (garage equipment, timing stations and vehicles) or Race weekend (also spectators, flags, event parking and tents). Crowd and flag movement uses replay time. The orthophoto itself can contain photographed vehicles even in Empty mode. Turn off imagery to inspect geometry without the photo.
-
-The September atlas guides the approximate arrangement of support buildings, transporters, parking and pit-lane surfaces. Individual footprints, uses, heights, garage details, stands, grid markings, marshal equipment, crossings, barriers and signal locations are illustrative. Signals are static props. The pit lane has no navigation, collision, speed-limit enforcement or simulation behavior. Shadows below the apron canopy are baked into the texture.
-
-Run `python -m viewer.relief` from the repository root to reproduce `viewer/spa-relief.bin` from the four pinned [Mapterhorn Wallonia](https://github.com/mapterhorn/mapterhorn/tree/main/source-catalog/bewallonie) COGs. The 16 m overview is adapted from [2021–22 DTM data](https://geoportail.wallonie.be/catalogue/a004e570-99d6-4fe5-b83d-49b774409278.html) © Service public de Wallonie, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The optional offline backdrop uses decimetre heights, progressively coarser rings and clamped heights beyond source coverage. The northwest roofs, surrounding fields and forest colours are illustrative.
-
-## Lighting and recording
-
-Graphics opens the four light presets and Fine tuning. The procedural HDR sky and filtered reflection probe run locally. Medium uses a single moving shadow map. High and Ultra blend two shadow maps around the car. These presets add depth-based contact shading, cloud shading, low valley haze, highlight diffusion and sharpening when floating-point render targets are supported. Original-terrain inspection and enabled provenance layers bypass that pass. The viewer keeps spatial anti-aliasing to avoid history trails during seeks and camera cuts. Sun, clouds, wind and horizon are artistic choices and have no weather, grip or aerodynamic effect.
-
-Quality restores its default scale and shadow switch. The viewer remembers light, fine tuning, quality, shadow and vegetation preferences in browser storage when available. Reset returns to High and Partly Cloudy. The benchmark samples three fixed sections of the loaded replay at 60 source frames per second, discards 30 warm-up frames per section and measures browser animation intervals. Use the same CSV, viewport, HUD and scene settings for comparisons. It restores playback and offers a preset to apply explicitly. The FPS readout measures browser frame delivery and may be limited by display cadence.
-
-### Studio
-
-Open **Studio** inside the viewport. The four original camera shortcuts and analytical startup are unchanged. Choose **Broadcast** for TV-style coverage, **Cinematic** for a mix of moving rigs and fixed cameras, **Onboard** for a rotating selection of car mounts, **Technical** for a fixed-scale overhead view or **Showcase** for a car orbit. Trackside pans and zooms from 32 approximate positions along the rendered road. Near bridges, some shots switch to a closer view. Drone, Helicopter, Rail and Top-down are independent options. Chase offers three gaps and a continuous distance slider. Camera tuning changes the driver and follow views. Disable motion effects for a rigid mount.
-
-**Car & cockpit** changes paint, number, halo, seat padding and steering-wheel visibility. The display shows recorded speed in km/h when available. Colours, hand position and steering-wheel rotation are illustrative. No new replay channels are inferred.
-
-- **F** toggles a clean presentation. Esc exits. Space skips the optional 20-second intro. The overlay displays camera, replay time and recorded speed. The intro returns to the previous replay state.
-- **Capture** uses the current camera and optional broadcast overlay. PNG saves the chosen aspect and height, including 3840 by 2160 at 16:9. Use 1080p or 1440p for video. Clean output omits controls and telemetry panels. Keep the SPW and OpenStreetMap credits above with shared captures.
-- **Record** captures real-time WebM via MediaRecorder. Actual cadence depends on GPU load and encoding throughput. **Offline WebM** encodes fixed source timestamps at 30 or 60 FPS using local WebCodecs VP8 on localhost. A directed camera exports its predefined sequence from the selected replay time. Use **To replay end** from time zero for the whole replay. Export works at 1x regardless of playback rate. Keep the tab visible and allow memory for the encoded file. Esc stops recording or cancels an offline export. Capture restores the previous size, playhead and playback state.
-- Video is silent. Mirrors, articulated arms, audio, timeline editing, user paths and offline 4K video remain outside this build. Production builds use the existing Three.js dependency and the local terrain backdrop.
+The files in `viewer/assets` derive from [Poly Haven](https://polyhaven.com/) scans, released under [CC0](https://polyhaven.com/license): the sky Kloofendal 48d Partly Cloudy (Pure Sky), the surfaces Asphalt Track, Grass Ground, Gravel Floor 02 and Forrest Ground 01, and the plants Fir Tree 01, Fir Sapling Medium, Island Tree 01, Tree Small 02 and Jacaranda Tree. Surfaces were evened out and recoloured.
