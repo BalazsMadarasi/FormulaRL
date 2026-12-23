@@ -77,6 +77,9 @@ Its optional traction reserve reduces drive when rear lateral demand is high.
 The M13D controller factory smooths only the periodic curvature lookup with a
 4 m Gaussian. The blend rises from zero to one over 55–65 m/s of planned
 speed. It leaves the frozen plan, feedback and policy action channels intact.
+The [minimum-time planner](../formularl/spa_minimum_time.py) writes the same plan
+format, and the [limit controller](../formularl/limit_controller.py) follows it.
+`SpaController` stays unchanged because the M13 evidence pins its hash.
 A planned flying time assumes perfect tracking. The simulator instead evolves
 slip, steering actuator state and speed from the recorded start.
 

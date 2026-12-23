@@ -185,6 +185,38 @@ $run = 'outputs/training/milestone11b/ppo-plan-low-lr-20m'
 & $python -m scripts.evaluate_agent --checkpoint "$run/checkpoints/periodic-000012976128" --device cpu --scenarios configs/training/spa_milestone10b_development.toml --output-dir outputs/training/selected-recheck
 ```
 
+## Limit driver
+
+These commands need the generated Spa geometry and write to fresh directories.
+Distillation takes about five minutes on a laptop GPU.
+
+```powershell
+& $python -m scripts.limit_driver plan --output-dir outputs/limit/plan
+& $python -m scripts.limit_driver evaluate --scenarios configs/training/spa_milestone10b_development.toml --output-dir outputs/limit/development-95
+& $python -m scripts.limit_driver distill --device cuda --output-dir outputs/limit/distilled
+& $python -m scripts.evaluate_agent --checkpoint outputs/limit/distilled/checkpoints/distilled --scenarios configs/training/spa_limit_independent.toml --output-dir outputs/limit/distilled-independent
+```
+
+Optional PPO fine-tuning starts from the distilled actor. The configured 40
+million steps take about 1.6 hours at the measured 7,000 steps per second.
+
+```powershell
+& $python -m scripts.train_agent --config configs/training/spa_limit.toml --initialize-actor outputs/limit/distilled/checkpoints/distilled
+```
+
+For the car fitted to cornering telemetry, repeat the steps with its own
+configuration. The first command reproduces the comparison of both profiles.
+
+```powershell
+& $python -m scripts.fit_cornering --output outputs/limit/cornering-fit/selected.json
+& $python -m scripts.limit_driver plan --config configs/training/spa_cornering.toml --output-dir outputs/limit/cornering/plan
+& $python -m scripts.limit_driver distill --config configs/training/spa_cornering.toml --device cuda --output-dir outputs/limit/cornering/policy
+& $python -m scripts.evaluate_agent --checkpoint outputs/limit/cornering/policy/checkpoints/distilled --scenarios configs/training/spa_limit_independent.toml --output-dir outputs/limit/cornering/policy-independent
+```
+
+The measured plan for the calibrated car has SHA-256
+`00036d9da3e2f99facca996f226c6c3313ccb15b1e4fc8b897c5ac85be3c444d`.
+
 ## Numerical references and receipts
 
 Under `outputs/training/experiments/` the plan files are in each run's

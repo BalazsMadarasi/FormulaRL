@@ -82,6 +82,12 @@ uses weighted steering and pedal errors on the actor means. Supervised loss
 can fall while the closed-loop driver becomes unstable. Compare held-out loss,
 intervention counts and seeded driving outcomes separately.
 
+[Limit distillation](../formularl/limit_imitation.py) instead labels every state
+online while the learner drives a growing share of 512 vectorized cars. It needs
+no archive and writes a normal PPO bundle for evaluation or initialization.
+`vec_env = "batch"` selects the [vectorized Spa simulator](../formularl/batch_env.py)
+for PPO. `plan_start_fraction` starts that share of episodes near planned speed.
+
 Ordinary actor initialization copies compatible actor weights and preserves the
 observation transform. A compatible critic can be initialized explicitly.
 The new optimizer starts fresh. Resume restores an existing training run.

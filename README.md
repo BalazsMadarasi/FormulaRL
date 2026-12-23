@@ -3,7 +3,7 @@
 FormulaRL is a Python racing simulator and reinforcement learning project built
 around Spa-Francorchamps. It follows a racing lap from position telemetry to a
 continuous track model, a calibrated vehicle, a numerical driver and a learned
-policy. A Three.js viewer replays the resulting trajectories.
+policy. A Three.js viewer films the resulting laps.
 
 The main research question is how much a learned driver can improve on a
 planned racing line while retaining control from unfamiliar starting states.
@@ -16,16 +16,26 @@ from the prescribed start and the interpolated finish crossing.
 
 | Driver | Median lap | Input plan |
 | --- | ---: | --- |
+| Distilled limit policy | 115.791 s | Minimum time, 95% tyre use |
+| Limit controller | 116.002 s | Minimum time, 95% tyre use |
 | Selected PPO, step 12,976,128 | 132.800 s | Original M10B |
 | Numerical controller with smoothed preview | 133.063 s | M13C |
 | Original numerical controller | 133.566 s | Original M10B |
 | Imitation policy after two DAgger rounds | 133.780 s | Original M10B |
 
-The selected PPO remains the learned development baseline. In a separate
-seven-section recovery screen it completed five cases. Substituting a faster
-target profile and fine-tuning the policy both failed to resolve the two
-Les Combes failures. The numerical driver with smoothed preview completed
-seven cases and remains an experimental reference pending independent qualification.
+The first two rows remove hand-set acceleration, braking and cornering ceilings
+that had capped every earlier driver, and plan a line for lap time directly.
+The car, track and evaluation protocols are unchanged. The learned policy also
+finished 10/10 laps and 30/30 sections of an independent protocol that no driver
+was tuned on, and all 64 recovery starts, where the earlier PPO finished 58.
+It tolerates 6% less tyre grip than it was trained with and fails at 7%.
+A 40-million-step PPO run started from it brought no reliable gain.
+
+Speed telemetry then showed that this car corners far too slowly at high speed.
+A second profile fits downforce and tyre grip to measured laps and cuts the speed
+error from 31.7 to 14.5 km/h on held-out laps. On that car the learned policy
+laps in a median 105.551 s. The gain comes from the car, so do not
+compare it with the table above.
 
 These results describe a simulator with partially inferred road boundaries.
 They do not estimate real Formula 1 lap times or establish generalization to
@@ -92,8 +102,8 @@ npm.cmd --prefix viewer ci --no-audit --no-fund
 .\scripts\launch_spa_viewer.cmd
 ```
 
-The [viewer guide](viewer/README.md) covers alternative exports, cameras,
-recording and source attribution. The browser reads recorded samples.
+The [viewer guide](viewer/README.md) covers other laps, cameras
+and source attribution. The browser reads recorded samples.
 Simulation and policy inference run in Python.
 
 ## Project guide

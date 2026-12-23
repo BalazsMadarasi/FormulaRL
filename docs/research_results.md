@@ -1,9 +1,118 @@
 # Research results
 
-The selected learned driver is the original M11B PPO at 12,976,128 steps
-with its M10B target profile and frozen observation transform. The numerical
-reference is M13D on the M13C profile. Both are development references.
-No new independent qualification followed their selection.
+The fastest drivers are the limit controller and the policy distilled from it,
+described first. The later sections record the earlier M10 to M13 work. Its
+learned reference is the M11B PPO at 12,976,128 steps with the M10B target
+profile, and its numerical reference is M13D on the M13C profile.
+
+## Driving at the tyre limit
+
+Earlier plans capped acceleration, braking and lateral acceleration at 10, 15
+and 18 m/s² and used 82% of the tyre. Those ceilings set the lap time. On the
+unchanged M13C line, the project's speed solver gives a flying lap of 126.9 s
+with them, 120.9 s with the ceilings removed and 115.7 s at 90% tyre use. The
+M13D controller loses the car at Raidillon on every plan without the ceilings,
+so a faster plan also needed a new controller.
+
+- The [minimum-time planner](../formularl/spa_minimum_time.py) optimizes the line
+  for lap time by sequential linear programming, subject to the tyre envelope.
+  It charges cornering tyre drag to the drive force, limits lateral jerk and must
+  pass the existing geometry and force audits.
+- The [limit controller](../formularl/limit_controller.py) computes the steering
+  and slip trim along the plan and applies periodic LQR feedback scheduled on
+  station and speed. The pedal is limited to the grip left by cornering.
+- The [vectorized simulator](../formularl/batch_env.py) reproduces the scalar
+  one to about 1e-11 in state. All results below come from the scalar simulator.
+- [Distillation](../formularl/limit_imitation.py) trains the policy by online
+  DAgger on 1.97 million decisions, about five minutes on a laptop GPU.
+
+| Protocol | M13D | Selected PPO | Limit controller | Distilled policy |
+| --- | ---: | ---: | ---: | ---: |
+| Development laps | 10/10 | 10/10 | 10/10 | 10/10 |
+| Development sections | 16/16 | 16/16 | 16/16 | 16/16 |
+| Development median lap (s) | 133.063 | 132.800 | 116.002 | 115.791 |
+| Recovery starts | 61/64 | 58/64 | 64/64 | 64/64 |
+| Independent laps | — | — | 10/10 | 10/10 |
+| Independent sections | — | — | 30/30 | 30/30 |
+| Independent median lap (s) | — | — | 116.030 | 115.851 |
+
+The policy beat its teacher on all 20 paired laps, by 0.08 to 0.27 s. Its
+smallest boundary clearance on laps and sections was 1.65 m. The controller also
+completed the seven-section screen with at least 1.74 m clearance, against 0.37 m
+for M13D. The certified flying lap is 113.75 s. Evaluated laps also include
+the launch from low speed.
+
+Controller and planner settings were tuned on Spa, including the development
+protocol. The [independent protocol](../configs/training/spa_limit_independent.toml)
+was drawn before any driver ran on it and was not used for tuning. It covers new
+starts on the same circuit, car and plan.
+
+Two checks bound the result. A 2.5 ms physics step changes lap time by less than
+0.1 ms. Scaling both tyres' friction without telling the driver gives the
+following, over the ten development laps in the vectorized simulator.
+
+| Grip | Limit controller | Distilled policy |
+| ---: | ---: | ---: |
+| 103% | 10/10, 115.96 s | 10/10, 115.77 s |
+| 97% | 10/10, 116.07 s | 10/10, 115.89 s |
+| 95% | 9/10, 116.89 s | 10/10, 116.79 s |
+| 94% | 6/10, 116.82 s | 10/10, 118.09 s |
+| 93% | 0/10 | 1/10, 119.05 s |
+
+The tyre and downforce values are priors with larger uncertainty than this
+margin, so the lap times hold for the modelled car only. A plan at 97% tyre use
+completed the development protocol at 115.241 s and was not tested further. A
+98.5% trial failed most laps.
+
+### PPO fine-tuning
+
+A 40-million-step PPO run from the distilled policy did not improve it. On the
+development protocol the saved checkpoints ranged from 115.788 s to 116.129 s
+through 35 million steps, against 115.791 s at the start. The final one reached
+115.631 s but left the track in one of 26 cases. The smallest wall clearance on
+check laps fell from 1.67 m to 0.95 m by 35 million steps. The distilled
+policy remains the selected one.
+
+## Correcting the car in fast corners
+
+The longitudinal calibration left tyre and downforce values at their priors.
+[A comparison with 2025 qualifying telemetry](../scripts/fit_cornering.py) shows
+the cost. La Source and the Bus Stop agree, but the calibrated car takes
+Raidillon at 230 km/h against 312 measured, and Pouhon at 209 against 295.
+
+The [cornering profile](../configs/formula_vehicle_spa_cornering.toml) raises
+downforce area and tyre friction and leaves straight-line resistance unchanged.
+The table gives the speed error where DRS is closed. The holdout laps were
+opened once, after selection.
+
+| Profile | Calibration (km/h) | Development (km/h) | Holdout (km/h) |
+| --- | ---: | ---: | ---: |
+| Calibrated | 31.58 | 31.18 | 31.71 |
+| Cornering | 13.88 | 14.42 | 14.45 |
+
+Downforce and friction trade off: 5.0 m² with 2.05 fits almost as well as 6.0 m²
+with 1.87, so only their combination is identified. Cornering stiffness is three
+times the old prior and sat at the edge of the scan. Corner minimums remain
+about 8 km/h slow. The fit uses the same circuit it is judged on.
+
+The minimum-time plan, controller and distillation were repeated on this car at
+95% tyre use. The certified flying lap is 103.280 s.
+
+| Protocol | Limit controller | Distilled policy |
+| --- | ---: | ---: |
+| Development cases | 26/26 | 26/26 |
+| Development median lap (s) | 105.623 | 105.551 |
+| Recovery starts | 64/64 | 64/64 |
+| Independent cases | 40/40 | 40/40 |
+| Independent median lap (s) | 105.623 | 105.509 |
+| Development laps at 94% grip | 10/10 | 10/10 |
+
+The smallest clearance of the policy on independent laps was 1.65 m. A 2.5 ms
+physics step changes its lap time by less than 0.1 ms. Real qualifying laps
+integrate to about 100.9 s and use DRS, which stays closed in the simulator.
+A 98% plan certifies at 102.183 s, but the controller then completes 7/10 laps at
+97% grip and none at 94%, so the 95% plan is kept.
+Compare drivers within one profile only.
 
 ## What the simulator supports
 

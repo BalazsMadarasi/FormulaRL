@@ -459,6 +459,10 @@ tow and traffic outside the observed corridor remain unresolved.
 | Power only | 617.952 | 1.4000 | 1.1000 | 0.22497 | 0.16706 |
 | **Power and shared drag** | **600.0** | **1.3401** | **1.0530** | **0.21831** | **0.15403** |
 
+The calibration scores acceleration only. Its cornering speeds are far too low,
+as [the telemetry comparison](research_results.md#correcting-the-car-in-fast-corners)
+shows, and a separate profile addresses that.
+
 The frozen [calibrated profile](../configs/formula_vehicle_calibrated_spa.toml)
 uses the two-parameter result. It improved the development score by 74.4%
 from nominal and by 7.8% from the power-only candidate. The inferred
