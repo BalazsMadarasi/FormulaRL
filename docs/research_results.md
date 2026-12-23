@@ -107,6 +107,10 @@ The minimum-time plan, controller and distillation were repeated on this car at
 | Independent median lap (s) | 105.623 | 105.509 |
 | Development laps at 94% grip | 10/10 | 10/10 |
 
+Those laps start at about 15 m/s. One [flying lap](../configs/training/spa_flying_lap.toml)
+between finish line crossings, entered at 62 m/s, takes the policy 103.418 s on
+this car and 113.642 s on the calibrated one.
+
 The smallest clearance of the policy on independent laps was 1.65 m. A 2.5 ms
 physics step changes its lap time by less than 0.1 ms. Real qualifying laps
 integrate to about 100.9 s and use DRS, which stays closed in the simulator.

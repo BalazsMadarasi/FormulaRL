@@ -14,7 +14,8 @@ from formularl.spa_track import BOUNDARY_SOURCES, DEFAULT_SPA_GEOMETRY, SpaTrack
 
 OUTPUT = Path("viewer/public/data")
 SCENE_SOURCES = Path("cache/independent/spa")
-DEFAULT_REPLAY = DEFAULT_SPA_GEOMETRY.parent / "validation/default.csv"
+DEFAULT_REPLAY = Path("outputs/limit/cornering/policy/flying-lap/seed_1.csv")
+FINISH_LINE_STATION_M = 6922.4  # Painted line, 26 m before station 0.
 DTM = SCENE_SOURCES
 HISTORICAL = Path("outputs/independent/spa/lidar/surface/geometry.csv")
 DTM_OFFSET_M = 0.954  # Historical DNG minus telemetry-local comparison fit.
@@ -369,8 +370,6 @@ def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
                     lapTime=episode.get("lap_time_s"),
                     banked=summary["historical_bank_sensitivity"],
                 )
-                if replay.resolve() == DEFAULT_REPLAY.resolve():
-                    details["name"] = "Conventional lap"
                 break
     with replay.open(encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
@@ -380,6 +379,16 @@ def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
             "time_s",
         } & set(fields):
             raise ValueError("Expected a Spa trajectory CSV with time and XYZ fields.")
+        rows = list(reader)
+        start = float(rows[0]["station_m"])
+        if track.geometry_sha256 == KERB_GEOMETRY_SHA256 and (
+            abs(start - FINISH_LINE_STATION_M) > 1
+        ):
+            raise ValueError(
+                f"The replay starts at station {start:.0f} m, not at the finish line "
+                f"({FINISH_LINE_STATION_M} m). Record it with "
+                "configs/training/spa_flying_lap.toml."
+            )
         with (output / "replay.csv").open(
             "w", encoding="utf-8", newline=""
         ) as destination:
@@ -387,7 +396,7 @@ def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
                 destination, fields, extrasaction="ignore", lineterminator="\n"
             )
             writer.writeheader()
-            writer.writerows(reader)
+            writer.writerows(rows)
     return details
 
 

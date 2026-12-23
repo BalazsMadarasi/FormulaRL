@@ -1,0 +1,9 @@
+# One flying lap between crossings of the painted finish line, 26 m before
+# station 0. The entry speed is below the exit speed of earlier laps.
+protocol = "spa-flying-lap-v1"
+time_limit_s = 300.0
+
+[[scenario]]
+name = "flying-lap"
+seed = 1
+options = { start_station_m = 6922.4, lateral_offset_m = 1.8, speed_mps = 62.0 }
