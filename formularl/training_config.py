@@ -28,6 +28,7 @@ from formularl.vehicle_forces import VehicleParameters
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_FILES = {
     "calibrated": "formula_vehicle_calibrated_spa.toml",
+    "cornering": "formula_vehicle_spa_cornering.toml",
     "nominal": "formula_vehicle.toml",
 }
 
@@ -59,7 +60,7 @@ class SACConfig:
 class TrainingConfig:
     algorithm: Literal["ppo", "sac"] = "ppo"
     circuit: Literal["circle", "representative", "spa"] = "circle"
-    vehicle_profile: Literal["calibrated", "nominal"] = "calibrated"
+    vehicle_profile: Literal["calibrated", "cornering", "nominal"] = "calibrated"
     timesteps: int = 4_096
     seed: int = 1171
     evaluation_seeds: tuple[int, ...] = (2101, 2102, 2103)

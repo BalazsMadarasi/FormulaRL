@@ -1,0 +1,42 @@
+# FormulaRL dry Spa vehicle with cornering fitted to 2025 qualifying telemetry.
+# Extends formula_vehicle_calibrated_spa.toml. Downforce, friction and cornering
+# stiffness were compared on DRS-closed samples with scripts.fit_cornering.
+# Downforce and friction trade off almost freely, so only their combination is
+# identified. Drag areas offset the added rolling resistance.
+
+mass_kg = 810.0
+wheelbase_m = 3.6
+static_front_fraction = 0.46
+cg_height_m = 0.3
+yaw_inertia_kg_m2 = 1000.0
+max_wheel_power_w = 600000.0
+max_drive_force_n = 13000.0
+max_brake_force_n = 30000.0
+front_brake_fraction = 0.58
+rolling_resistance_coefficient = 0.015
+max_steering_angle_rad = 0.35
+max_steering_rate_rad_s = 1.5
+
+[aero_closed]
+drag_area_m2 = 1.317624
+downforce_area_m2 = 6.0
+front_fraction = 0.46
+
+[aero_open]
+drag_area_m2 = 1.033955
+downforce_area_m2 = 5.066667
+front_fraction = 0.49
+
+[front_tyre]
+cornering_stiffness_n_per_rad = 360000.0
+friction_coefficient = 1.87
+reference_load_n = 3654.0
+load_sensitivity = 0.1
+longitudinal_grip_ratio = 1.0
+
+[rear_tyre]
+cornering_stiffness_n_per_rad = 435000.0
+friction_coefficient = 1.87
+reference_load_n = 4289.0
+load_sensitivity = 0.1
+longitudinal_grip_ratio = 1.0

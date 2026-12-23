@@ -36,6 +36,7 @@ from formularl.driving_env import (
     ANALYTICAL_OBSERVATION_SCHEMA,
 )
 from formularl.training_config import (
+    PROFILE_FILES,
     ROOT,
     TrainingConfig,
     config_from_dict,
@@ -302,7 +303,7 @@ def run_metadata(config: TrainingConfig, device: str) -> dict:
         for directory in ("formularl", "scripts")
         for path in sorted((ROOT / directory).glob("*.py"))
     }
-    for profile in ("calibrated", "nominal"):
+    for profile in PROFILE_FILES:
         path = profile_path(profile)
         hashes[f"configs/{path.name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
     git_status = _git("status", "--porcelain")
