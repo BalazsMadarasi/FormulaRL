@@ -54,6 +54,16 @@ async function main() {
     else if (event.code === 'Space') { event.preventDefault(); paused = !paused; }
   });
 
+  const scrub = get<HTMLInputElement>('scrub');
+  // Stop short of the closing fade.
+  scrub.max = String(lap.duration - 0.4);
+  scrub.oninput = () => {
+    time = scrub.valueAsNumber;
+    cameras.cut = true;
+    fading = false;
+    curtain.classList.add('open');
+  };
+
   // Controls step aside while nobody is using them.
   let idle = 0;
   const wake = () => {
@@ -92,6 +102,8 @@ async function main() {
     cameras.cut = false;
     speed.textContent = String(Math.round((frame.values.speed ?? 0) * 3.6));
     clock.textContent = lapTime(time);
+    scrub.value = String(time);
+    scrub.setAttribute('aria-valuetext', lapTime(time));
     for (const update of pedals) update();
   }
 
@@ -113,7 +125,7 @@ async function main() {
       frames = 0;
       resize();
     }
-    if (!paused) time += elapsed;
+    if (!paused && !scrub.matches(':active')) time += elapsed;
     if (time > lap.duration - 0.35 && !fading) {
       fading = true;
       curtain.classList.remove('open');

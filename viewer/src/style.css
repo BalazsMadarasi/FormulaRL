@@ -22,6 +22,11 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .unit { opacity: .8; }
 #clock { margin-left: 14px; }
 
+#scrub {
+  position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); width: min(560px, 100vw - 580px);
+  height: 24px; margin: 0; accent-color: #fff; cursor: pointer; transition: opacity .6s;
+}
+
 .views {
   position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; padding: 4px;
   border-radius: 999px; background: rgb(10 13 16 / .42); backdrop-filter: blur(14px); transition: opacity .6s;
@@ -32,7 +37,7 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 }
 .views button:hover { color: #fff; }
 .views button[aria-pressed="true"] { background: rgb(255 255 255 / .92); color: #101418; }
-.views button:focus-visible, .credits a:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.views button:focus-visible, .credits a:focus-visible, #scrub:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 .credits {
   position: fixed; right: max(24px, env(safe-area-inset-right)); bottom: 26px; max-width: 250px; margin: 0;
@@ -40,8 +45,8 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   text-shadow: 0 1px 6px rgb(0 0 0 / .7);
 }
 .credits a { color: inherit; text-underline-offset: 2px; }
-.idle .views { opacity: 0; }
-.idle .views:focus-within { opacity: 1; }
+.idle .views, .idle #scrub { opacity: 0; }
+.idle .views:focus-within, .idle #scrub:focus-visible { opacity: 1; }
 .idle .credits { opacity: .55; }
 .idle { cursor: none; }
 
@@ -53,6 +58,7 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 
 @media (max-width: 860px) {
   .views { bottom: 172px; }
+  #scrub { bottom: 222px; width: calc(100vw - 48px); }
   #speed { font-size: 46px; }
   .credits { max-width: 170px; }
 }

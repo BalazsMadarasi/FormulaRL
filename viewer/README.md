@@ -16,17 +16,18 @@ Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The launcher uses the exist
 
 The exporter writes road meshes, terrain, the selected replay, a mipmapped aerial atlas source, tree instances and a manifest to the ignored `viewer/public/data` directory. Run the same command after changing the default replay or updating the local source cache. The manifest lists available assets and their coverage. `--dtm-dir` and `--scenery-dir` select alternate local source folders. Use `--no-scenery` for the plain DTM, `--no-terrain` for just the road and replay, or `--output outputs/spa_viewer/export-check` for a separate export.
 
-To show another lap, pass its trajectory to the exporter and reload the page. The lap shown for the corrected car comes from this command.
+The page shows a flying lap between two crossings of the finish line. The exporter rejects a Spa lap that starts elsewhere. The first command records the default lap with the learned policy for the corrected car. Pass another trajectory with `--replay` and reload the page.
 
 ```powershell
-& .\.venv\Scripts\python.exe -m scripts.export_spa_viewer --replay outputs/limit/cornering/policy/independent/part2/seed_70261002.csv
+& .\.venv\Scripts\python.exe -m scripts.evaluate_agent --checkpoint outputs/limit/cornering/policy/checkpoints/distilled --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/cornering/policy/flying-lap
+& .\.venv\Scripts\python.exe -m scripts.export_spa_viewer
 ```
 
 ## Controls
 
 The corner readout shows the recorded throttle and brake inputs in percent, the speed and the lap time.
 
-Pick a camera at the bottom of the screen: Chase, Onboard, Trackside or Helicopter. Keys `1` to `4` do the same, `C` steps through them and Space pauses. The camera buttons fade when the pointer rests. There are no graphics settings: the viewer lowers its resolution by itself when frames take longer than 21 ms.
+Pick a camera at the bottom of the screen: Chase, Onboard, Trackside or Helicopter. Keys `1` to `4` do the same, `C` steps through them and Space pauses. Drag the slider to move through the lap, or use the arrow keys while it has focus. The slider and camera buttons fade when the pointer rests. There are no graphics settings: the viewer lowers its resolution by itself when frames take longer than 21 ms.
 
 ## Rendering
 
