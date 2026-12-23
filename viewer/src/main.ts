@@ -37,6 +37,8 @@ async function main() {
       percent.textContent = pressed === null ? '–' : `${Math.round(pressed * 100)}%`;
     };
   });
+  const drs = get('drs'), drsState = drs.querySelector('.state')!;
+  drs.hidden = lap.samples.every(sample => sample.values.drs === null);
   const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-view]')];
 
   function show(view: View) {
@@ -105,6 +107,9 @@ async function main() {
     scrub.value = String(time);
     scrub.setAttribute('aria-valuetext', lapTime(time));
     for (const update of pedals) update();
+    const open = (frame.values.drs ?? 0) > 0.5;
+    drs.classList.toggle('open', open);
+    drsState.textContent = open ? 'Open' : 'Closed';
   }
 
   let previous = 0, slow = 0, frames = 0;

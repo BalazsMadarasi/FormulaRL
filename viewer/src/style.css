@@ -17,6 +17,9 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .bar::before { content: ""; display: block; height: 100%; background: var(--ink); transform: scaleX(var(--pressed, 0)); transform-origin: left; }
 #throttle { --ink: #4fd685; }
 #brake { --ink: #ff5a47; }
+.pedals [hidden] { display: none; }
+.state { grid-column: 2 / 4; opacity: .85; }
+.open .state { color: #4fd685; font-weight: 600; opacity: 1; }
 #speed { min-width: 1.75em; font-size: 60px; font-weight: 300; line-height: 1; letter-spacing: -.03em; text-align: right; }
 .unit, #clock { font-size: 15px; }
 .unit { opacity: .8; }
@@ -57,8 +60,8 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #curtain.open { opacity: 0; pointer-events: none; }
 
 @media (max-width: 860px) {
-  .views { bottom: 172px; }
-  #scrub { bottom: 222px; width: calc(100vw - 48px); }
+  .views { bottom: 198px; }
+  #scrub { bottom: 248px; width: calc(100vw - 48px); }
   #speed { font-size: 46px; }
   .credits { max-width: 170px; }
 }

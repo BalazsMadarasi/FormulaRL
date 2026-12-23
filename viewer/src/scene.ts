@@ -508,6 +508,7 @@ export async function loadScene() {
     // Illustrative steering ratio for the cockpit control only.
     car.dash(frame.values.speed);
     car.controls.rotation.z = (frame.values.steering ?? 0) * 9;
+    car.drs.rotation.x = 0.6 * (frame.values.drs ?? 0);
     for (const { pivot, roll, front } of car.wheels) {
       if (front) pivot.rotation.y = frame.values.steering ?? 0;
       roll.rotation.x = (-frame.distance / 0.35) % (2 * Math.PI);

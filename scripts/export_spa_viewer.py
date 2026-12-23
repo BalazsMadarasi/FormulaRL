@@ -354,6 +354,32 @@ def terrain_assets(
     }
 
 
+def wing_states(replay: Path, rows: list[dict], track: SpaTrack) -> list[int] | None:
+    """Wing state while driving up to each row, or None for a lap without DRS."""
+    evaluation = replay.with_name("evaluation.json")
+    if not evaluation.is_file():
+        return None
+    provenance = json.loads(evaluation.read_text(encoding="utf-8"))["provenance"]
+    plan = provenance.get("racing_plan")
+    manifest = plan and Path(plan).with_suffix(".manifest.json")
+    if not manifest or not manifest.is_file():
+        return None
+    context = json.loads(manifest.read_text(encoding="utf-8"))["context"]
+    zones = context.get("drs_zones_m")
+    if not zones:
+        return None
+    track.drs_zones = tuple(map(tuple, zones))
+    # The simulator sets the wing for a whole step from where the step starts.
+    starts = [rows[0], *rows[:-1]]
+    return [
+        int(
+            float(row["brake"] or 0) == 0
+            and bool(track.in_drs_zone(float(start["station_m"])))
+        )
+        for start, row in zip(starts, rows, strict=True)
+    ]
+
+
 def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
     summary_file = replay.with_name("validation_summary.json")
     details = {"name": replay.stem, "lapTime": None, "banked": None}
@@ -389,6 +415,11 @@ def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
                 f"({FINISH_LINE_STATION_M} m). Record it with "
                 "configs/training/spa_flying_lap.toml."
             )
+        wing = wing_states(replay, rows, track)
+        if wing is not None:
+            fields.append("drs")
+            for row, opened in zip(rows, wing, strict=True):
+                row["drs"] = opened
         with (output / "replay.csv").open(
             "w", encoding="utf-8", newline=""
         ) as destination:

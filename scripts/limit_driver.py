@@ -67,6 +67,7 @@ def evaluate(config, protocol_path, output, workers, reference=None):
         "episodes": episodes,
         "provenance": {
             "split": protocol,
+            "racing_plan": str(Path(config.spa_plan_path).resolve()),
             "sha256": {p.name: sha256(p.read_bytes()).hexdigest() for p in paths},
         },
     }

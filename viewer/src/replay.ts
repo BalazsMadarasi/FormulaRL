@@ -5,6 +5,7 @@ const telemetry = {
   progress: ['progress_m'],
   throttle: ['throttle'],
   brake: ['brake'],
+  drs: ['drs'],
   steering: ['steering_rad'],
   frontUse: ['front_utilization'],
   rearUse: ['rear_utilization'],

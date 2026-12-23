@@ -25,7 +25,7 @@ The page shows a flying lap between two crossings of the finish line. The export
 
 ## Controls
 
-The corner readout shows the recorded throttle and brake inputs in percent, the speed and the lap time.
+The corner readout shows the recorded throttle and brake inputs in percent, whether DRS is open, the speed and the lap time. The rear wing flap opens with it.
 
 Pick a camera at the bottom of the screen: Chase, Onboard, Trackside or Helicopter. Keys `1` to `4` do the same, `C` steps through them and Space pauses. Drag the slider to move through the lap, or use the arrow keys while it has focus. The slider and camera buttons fade when the pointer rests. There are no graphics settings: the viewer lowers its resolution by itself when frames take longer than 21 ms.
 

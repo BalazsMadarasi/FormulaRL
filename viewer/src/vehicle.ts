@@ -497,8 +497,16 @@ function aerodynamics(shell: T.Group, { add, box }: Parts, m: Finishes) {
   // Rear wing: a flap over a main plane, both running into rolled endplates.
   add(m.carbon, black, wing([[0, .85, 1.9, .245, .17], [.3, .858, 1.9, .24, .18], [.5, .885, 1.905, .22, .2], [.565, .905, 1.92, .19, .22]], .1, .1));
   const flap = wing([[0, .938, 2.11, .15, .72], [.3, .942, 2.112, .148, .72], [.48, .955, 2.12, .14, .7], [.555, .965, 2.13, .13, .66]], .08, .08);
-  add(m.paint, '#ffffff', flap);
-  decal(shell, flap, painted(1024, 128, ctx => {
+  // DRS swings the flap about its trailing edge, so it moves on its own.
+  const drs = new T.Group(), hung = new T.Group();
+  drs.position.set(0, 1.037, 2.223);
+  hung.position.copy(drs.position).negate();
+  drs.add(hung);
+  shell.add(drs);
+  const moving = assembly(hung);
+  moving.add(m.paint, '#ffffff', flap);
+  moving.finish();
+  decal(hung, flap, painted(1024, 128, ctx => {
     ctx.fillStyle = ivory;
     ctx.font = 'italic 900 104px Arial';
     ctx.textAlign = 'center';
@@ -549,6 +557,7 @@ function aerodynamics(shell: T.Group, { add, box }: Parts, m: Finishes) {
   box(m.rubber, recess, [0, .352, 2.141], [.062, .078, .006]);
   for (let i = 0; i < 4; i++) box(m.lamps, '#ff2a20', [0, .325 + .018 * i, 2.145], [.05, .011, .004]);
   for (const s of [-1, 1]) box(m.lamps, '#c81c16', [s * .572, .8, 2.247], [.007, .12, .008]);
+  return drs;
 }
 
 // Helmet artwork wraps the sphere: u runs around it, v up it.
@@ -750,7 +759,7 @@ export function vehicle() {
   root.add(shell);
   const m = materials(), parts = assembly(shell);
   bodywork(parts, m);
-  aerodynamics(shell, parts, m);
+  const drs = aerodynamics(shell, parts, m);
   const cockpitParts = cockpit(shell, parts, m);
   const model = wheelModel(m);
   const wheels: { pivot: T.Group; roll: T.Group; front: boolean }[] = [];
@@ -815,5 +824,5 @@ export function vehicle() {
     new T.MeshBasicMaterial({ color: '#0a0c11', alphaMap: opacity, transparent: true, opacity: 0.8, depthWrite: false }));
   contact.position.y = 0.024;
   root.add(contact);
-  return { root, wheels, ...cockpitParts };
+  return { root, wheels, drs, ...cockpitParts };
 }
