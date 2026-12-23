@@ -16,10 +16,10 @@ Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The launcher uses the exist
 
 The exporter writes road meshes, terrain, the selected replay, a mipmapped aerial atlas source, tree instances and a manifest to the ignored `viewer/public/data` directory. Run the same command after changing the default replay or updating the local source cache. The manifest lists available assets and their coverage. `--dtm-dir` and `--scenery-dir` select alternate local source folders. Use `--no-scenery` for the plain DTM, `--no-terrain` for just the road and replay, or `--output outputs/spa_viewer/export-check` for a separate export.
 
-The page shows a flying lap between two crossings of the finish line. The exporter rejects a Spa lap that starts elsewhere. The first command records the default lap with the learned policy for the corrected car. Pass another trajectory with `--replay` and reload the page.
+The page shows a flying lap between two crossings of the finish line. The exporter rejects a Spa lap that starts elsewhere. The first command records the default lap with the learned policy for the corrected car with DRS. Pass another trajectory with `--replay` and reload the page.
 
 ```powershell
-& .\.venv\Scripts\python.exe -m scripts.evaluate_agent --checkpoint outputs/limit/cornering/policy/checkpoints/distilled --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/cornering/policy/flying-lap
+& .\.venv\Scripts\python.exe -m scripts.evaluate_agent --checkpoint outputs/limit/drs/distilled/checkpoints/distilled --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/drs/policy/flying-lap
 & .\.venv\Scripts\python.exe -m scripts.export_spa_viewer
 ```
 
