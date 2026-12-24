@@ -136,6 +136,29 @@ For the historical deck and simulation build use the following order.
 & $spaPython -m scripts.validate_spa_simulation --geometry outputs/spa_simulation/spa_v1.npz --output-dir outputs/spa_simulation/validation
 ```
 
+`spa_v2.npz` adds the measured edges from 4340 to 5410 m. `spa_v1.npz` stays the
+default, because older plans, checkpoints and experiments depend on it.
+
+```powershell
+& $spaPython -m scripts.reconstruct_spa_boundaries --additional-picks configs/spa_september_boundary_extension.json configs/spa_september_boundary_infill.json --output outputs/independent/spa/lidar/september_boundaries_v2
+& $spaPython -m scripts.build_spa_simulation --paint-dir outputs/independent/spa/lidar/september_boundaries_v2 --output outputs/spa_simulation/spa_v2.npz
+```
+
+`spa_v3.npz` traces the remaining edges and adds the kerbs.
+
+```powershell
+& $spaPython -m scripts.reconstruct_spa_boundaries --additional-picks configs/spa_september_boundary_extension.json configs/spa_september_boundary_infill.json configs/spa_september_boundary_complete.json --output outputs/independent/spa/lidar/september_boundaries_v3
+& $spaPython -m scripts.build_spa_simulation --trust-paint --kerbs configs/spa_september_boundary_complete.json --paint-dir outputs/independent/spa/lidar/september_boundaries_v3 --output outputs/spa_simulation/spa_v3.npz
+```
+
+`spa_v4.npz` keeps those edges and takes height, crossfall and kerb profiles from the
+returns of the 2022 LiDAR flights.
+
+```powershell
+& $spaPython -m scripts.measure_spa_surface --geometry outputs/spa_simulation/spa_v3.npz
+& $spaPython -m scripts.build_spa_simulation --trust-paint --kerbs configs/spa_september_boundary_complete.json --paint-dir outputs/independent/spa/lidar/september_boundaries_v3 --surface outputs/independent/spa/lidar/track_surface --output outputs/spa_simulation/spa_v4.npz
+```
+
 Validation runs numerical trajectories and can take time. The [viewer](../viewer/README.md)
 uses the default validation CSV and the geometry manifest.
 
@@ -222,8 +245,65 @@ wing states it was made with, and the checkpoint records the setting.
 & $python -m scripts.limit_driver distill --drs --config configs/training/spa_cornering.toml --spa-plan outputs/limit/climb/plan/tyre-95/plan.npz --device cuda --output-dir outputs/limit/climb/distilled
 ```
 
-Plans made before the planner could slow down on climbs differ from what these
-commands now produce. The measured plan for the calibrated car, one of them, has SHA-256
+`--geometry` selects another track file. The plan and checkpoint record it. `--kerb-use`
+lets the tyres pass a white line by that many metres where the track file lists a kerb.
+
+```powershell
+& $python -m scripts.limit_driver plan --drs --geometry outputs/spa_simulation/spa_v2.npz --config configs/training/spa_cornering.toml --output-dir outputs/limit/edges/plan
+& $python -m scripts.limit_driver distill --drs --geometry outputs/spa_simulation/spa_v2.npz --config configs/training/spa_cornering.toml --spa-plan outputs/limit/edges/plan/tyre-95/plan.npz --device cuda --output-dir outputs/limit/edges/distilled
+```
+
+The driver of the flat, fully measured track. The last command compares it with
+qualifying laps corner by corner.
+
+```powershell
+& $python -m scripts.limit_driver plan --drs --kerb-use 0.6 --geometry outputs/spa_simulation/spa_v3.npz --config configs/training/spa_cornering.toml --output-dir outputs/limit/measured/plan-kerb60
+& $python -m scripts.limit_driver distill --drs --geometry outputs/spa_simulation/spa_v3.npz --config configs/training/spa_cornering.toml --spa-plan outputs/limit/measured/plan-kerb60/tyre-95/plan.npz --device cuda --output-dir outputs/limit/measured/distilled-lift
+& $python -m scripts.evaluate_agent --checkpoint outputs/limit/measured/distilled-lift/checkpoints/distilled --scenarios configs/training/spa_measured_independent.toml --output-dir outputs/limit/measured/policy-lift/independent
+& $python -m scripts.evaluate_agent --checkpoint outputs/limit/measured/distilled-lift/checkpoints/distilled --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/measured/policy-lift/flying-lap
+& $python -m scripts.compare_telemetry --geometry outputs/spa_simulation/spa_v3.npz --lap policy=outputs/limit/measured/policy-lift/flying-lap/seed_1.csv --output-dir outputs/limit/measured/telemetry-policy-lift
+```
+
+The driver of the measured surface with the `banked` vehicle, trained on Spa only.
+
+```powershell
+& $python -m scripts.limit_driver plan --drs --kerb-use 0.6 --vehicle-profile banked --geometry outputs/spa_simulation/spa_v4.npz --config configs/training/spa_cornering.toml --output-dir outputs/limit/banked/plan-kerb60
+& $python -m scripts.limit_driver distill --drs --vehicle-profile banked --geometry outputs/spa_simulation/spa_v4.npz --config configs/training/spa_cornering.toml --spa-plan outputs/limit/banked/plan-kerb60/tyre-95/plan.npz --device cuda --network 512 512 --start-speed-max 34 --output-dir outputs/limit/banked/distilled-95-large
+& $python -m scripts.evaluate_agent --checkpoint outputs/limit/banked/distilled-95-large/checkpoints/distilled --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/banked/policy/flying-lap
+& $python -m scripts.compare_telemetry --geometry outputs/spa_simulation/spa_v4.npz --lap learned=outputs/limit/banked/policy/flying-lap/seed_1.csv --output-dir outputs/limit/banked/telemetry-policy
+```
+
+Other circuits come from published centrelines and widths. `--positions` adds a CSV of
+pooled laps with columns `lap,x,y,z` in metres and optionally `drs`. `--dtm` and `--osm`
+add an elevation raster, which has only been tested on synthetic data. No script
+downloads the TUM and OpenF1 files.
+
+```powershell
+& $python -m scripts.build_provisional_track --edges cache/independent/tum_tracks/Austin.csv --source "TUM racetrack database, Austin" --output outputs/other_tracks/tum/Austin.npz
+& $python -m scripts.build_provisional_track --edges cache/independent/silverstone/tum_silverstone.csv --positions cache/independent/silverstone/openf1_2025_qualifying.csv --source "OpenF1 2025 British Grand Prix qualifying" --output outputs/other_tracks/silverstone_edges.npz
+& $python -m scripts.limit_driver plan --drs --vehicle-profile banked --geometry outputs/other_tracks/tum/Austin.npz --config configs/training/spa_cornering.toml --output-dir outputs/other_tracks/tum/plans/Austin
+```
+
+The current driver learns seven circuits in about 25 minutes. Repeat `--circuit` for
+Hockenheim, Melbourne, Sakhir, SaoPaulo and Sepang.
+
+```powershell
+& $python -m scripts.limit_driver distill --drs --vehicle-profile banked --geometry outputs/spa_simulation/spa_v4.npz --config configs/training/spa_cornering.toml --spa-plan outputs/limit/banked/plan-kerb60/tyre-95/plan.npz --circuit outputs/other_tracks/tum/Austin.npz outputs/other_tracks/tum/plans/Austin/tyre-95/plan.npz --device cuda --n-envs 128 --iterations 90 --network 512 512 --start-speed-max 34 --mirror --output-dir outputs/limit/banked/multi-95-mirror
+& $python -m scripts.evaluate_random_starts --checkpoint outputs/limit/banked/multi-95-mirror/checkpoints/distilled --output outputs/limit/banked/evidence/Spa-mirror.json
+& $python -m scripts.evaluate_random_starts --checkpoint outputs/limit/banked/multi-95-mirror/checkpoints/distilled --geometry outputs/other_tracks/tum/Sochi.npz --spa-plan outputs/other_tracks/tum/plans/Sochi/tyre-95/plan.npz --sections 512 --laps 64 --seed 424242 --output outputs/limit/banked/evidence/Sochi-mirror.json
+```
+
+The first of the two evaluations gives the 2,048 random starts on Spa, the second the laps
+and sections of another circuit. `--controller` drives the numerical controller instead
+and `--kerb-grip` changes the assumed grip of kerbs. The fits of the surface comparison
+use `scripts.fit_cornering --spacing 2 --speed-delay 0.1` with `spa_v3.npz` or
+`spa_v4.npz`, the line of `outputs/limit/measured/plan-kerb60` and both vehicle profiles.
+
+Plans made before the planner could slow down on climbs, or before it used a finer speed
+grid and a local force reserve, differ from what these commands now produce. Saved plans
+and checkpoints still load. The limit controller's brake budget and its lift near the edge
+are also newer than the earlier runs, so driving an old plan with it gives slightly
+different laps. The measured plan for the calibrated car, one of the older ones, has SHA-256
 `00036d9da3e2f99facca996f226c6c3313ccb15b1e4fc8b897c5ac85be3c444d`.
 
 ## Numerical references and receipts

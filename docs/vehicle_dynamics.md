@@ -461,7 +461,10 @@ tow and traffic outside the observed corridor remain unresolved.
 
 The calibration scores acceleration only. Its cornering speeds are far too low,
 as [the telemetry comparison](research_results.md#correcting-the-car-in-fast-corners)
-shows, and a separate profile addresses that.
+shows, and a separate profile addresses that. Another one has its friction refitted on the
+measured, banked road. On track files with kerb heights the simulator also applies the
+measured slope and an assumed grip of the kerb under each pair of wheels, as described
+under [the measured road surface](research_results.md#the-measured-road-surface).
 
 The frozen [calibrated profile](../configs/formula_vehicle_calibrated_spa.toml)
 uses the two-parameter result. It improved the development score by 74.4%

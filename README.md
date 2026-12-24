@@ -37,9 +37,15 @@ error from 31.7 to 14.5 km/h on held-out laps. On that car the learned policy
 laps in a median 105.551 s. The gain comes from the car, so do not
 compare it with the table above.
 
-These results describe a simulator with partially inferred road boundaries.
-They do not estimate real Formula 1 lap times or establish generalization to
-other circuits. See [research results](docs/research_results.md) for paired
+Later work traced the white lines and kerbs of the whole lap from an aerial photograph
+and took height and crossfall from LiDAR. On that track the current policy laps from
+finish line to finish line in 102.787 s, 1.99 s slower than the median of twelve measured
+qualifying laps. It was trained on seven circuits and also completes laps on several it
+never saw, given a plan computed for each. It has no fresh independent qualification,
+still fails at Yas Marina and can lose the car when it starts a corner far too fast.
+
+These results describe a simulator with a simplified car and provisional tracks.
+They do not estimate real Formula 1 lap times. See [research results](docs/research_results.md) for paired
 comparisons, rejected experiments and uncertainty.
 
 ## Quick start

@@ -1,8 +1,13 @@
 # Research results
 
-The fastest drivers are the limit controller and the policy distilled from it,
-described first. The later sections record the earlier M10 to M13 work. Its
-learned reference is the M11B PPO at 12,976,128 steps with the M10B target
+The current driver on the measured track is the seven-circuit policy under
+[Other circuits](#other-circuits). It has no fresh independent qualification: its only
+independent run reused a protocol already opened for its predecessor, and one of the 40
+cases failed. Every section names its track file and car, because lap times from
+different ones cannot be compared.
+
+The limit controller and the policy distilled from it are described first. The last
+sections record the earlier M10 to M13 work. Its learned reference is the M11B PPO at 12,976,128 steps with the M10B target
 profile, and its numerical reference is M13D on the M13C profile.
 
 ## Driving at the tyre limit
@@ -172,12 +177,255 @@ The car still loses about 10 km/h to the measured laps here. The plan bends to a
 edges there are an assumed 6 m from a centreline that follows telemetry, so this
 gap is not evidence for more grip.
 
+## Measured edges from 4340 to 5410 m
+
+Most of this section had assumed edges, 6 m either side of the telemetry line. The
+2024 aerial photograph shows both white lines, up to about 5 m from those edges.
+They were traced into a second track file, `spa_v2.npz`. The car is unchanged.
+
+The lap above does not survive the correction. Between 4300 and 5420 m its centre
+was beyond a white line for about 39 m of track, by up to 0.96 m.
+
+| Same car with DRS, 95% tyre use | Assumed edges | Measured edges |
+| --- | ---: | ---: |
+| Certified flying lap (s) | 102.140 | 102.706 |
+| Policy, finish line to finish line (s) | 102.268 | 102.840 |
+| Policy, 4300 to 5300 m, 15.63 measured (s) | 16.00 | 16.63 |
+| Policy, development median (s) | 104.545 | 105.085 |
+| Policy, independent median (s) | 104.421 | 105.027 |
+| Development laps at 94% grip | 9/10 | 8/10 |
+
+The policy completed 26/26 development, 64/64 recovery and 40/40 independent cases,
+and 10/10 laps at 97% grip.
+
+The plan keeps the tyres 0.5 m inside measured paint and further inside assumed
+edges. Two diagnostic plans relaxed this over the whole lap. Neither was driven.
+
+| Closest the plan may come to measured paint | Lap (s) | 4300 to 5300 m (s) |
+| --- | ---: | ---: |
+| Tyres 0.5 m inside | 102.706 | 16.63 |
+| Tyres on the line | 102.264 | 16.43 |
+| Car centre on the line | 100.789 | 16.01 |
+
+Real drivers may put two wheels over the line and use the kerbs. The simulator had no
+kerb surface at this point, so the last row is an indication and not a lap time.
+
+## The whole track measured
+
+The remaining edges were traced on the same photograph into `spa_v3.npz`, so no assumed
+width is left. The car is unchanged. The lap of 102.840 s above does not survive this
+either: its centre was beyond a real white line for 482 m, by up to 3.1 m.
+
+The track file also lists 40 kerbs. The plan may put the tyres up to 0.6 m past a line
+that has one, which plans the centre of the car at least 0.55 m inside. On this
+track file the simulator treats kerbs as flat asphalt.
+
+| Certified flying lap at 95% tyre use | Lap (s) |
+| --- | ---: |
+| First plan, on an earlier build of the file | 106.561 |
+| After the planner corrections below | 105.110 |
+| Tyres up to 0.3 m onto measured kerbs | 104.064 |
+| Tyres up to 0.6 m onto measured kerbs | 103.620 |
+
+The planner lost time to its own numerics. It narrowed the road wherever an edge moved
+quickly, slowed the whole lap for a force excess at one spot and used a speed grid too
+coarse for short corners. All three are fixed without relaxing an audit.
+
+The limit controller had an error in its brake budget: it used the rear cornering force
+from before braking unloads the axle, so it braked too little and ran wide. It now also
+slows down when the car drifts away from the line and is about to use up the road.
+
+| Same car with DRS, 95% tyre use | Policy |
+| --- | ---: |
+| Finish line to finish line (s) | 103.938 |
+| Development cases | 26/26 |
+| Development median lap (s) | 106.186 |
+| Recovery starts | 63/64 |
+| Independent cases | 39/40 |
+| Independent median lap (s) | 106.338 |
+| Development laps at 94% grip | 9/10 |
+| Random 500 m starts, vectorized simulator | 2044/2048 |
+
+The [independent protocol](../configs/training/spa_measured_independent.toml) was drawn
+new for this track. An earlier policy, trained before the drift correction, was run on
+it first and completed 40/40, one of them with 0.04 m to spare. That same case fails
+here. The choice between them used development cases only: recovery starts (63 against
+62) and random starts (4 failures against 8). Twice as much training gave 61/64.
+The policy now drives much closer to the edges, so this is less of a safety margin than
+the 1.65 m of earlier laps.
+
+### Against qualifying laps
+
+The [comparison script](../scripts/compare_telemetry.py) aligns laps by station. The policy
+loses 3.19 s to the median of twelve measured laps. It is within 0.1 s through
+Raidillon, Kemmel, Malmedy, Pouhon and Blanchimont. The largest losses are in slower corners:
+
+| Section | Lost (s) | Slowest point, measured (km/h) | Policy (km/h) |
+| --- | ---: | ---: | ---: |
+| Bruxelles | 0.55 | 124 | 115 |
+| Les Combes | 0.46 | 172 | 153 |
+| La Source | 0.45 | 84 | 66 |
+| Campus | 0.41 | 173 | 147 |
+| Bus Stop | 0.40 | 77 | 68 |
+
+With all of the tyre used, the same car on this line would still lose 1.4 s. The rest is
+the 5% reserve and tracking.
+
+Grip was fitted again with the measured edges, on speeds only. The unchanged car fits
+this track better than `spa_v1.npz`. On the same 8 m grid, each with its own planned line,
+the robust loss is 106 against 114 on calibration laps and 107 against 121 on
+development laps. That supports the new edges independently of the photograph. The best
+other combination, 5.5 m² with friction 2.0, lowers the development loss by a further
+2.7%. Friction and downforce still trade off, so the car was not changed.
+
+## The measured road surface
+
+The slow corners above were the largest loss, and a part of it came from the flat road. In
+`spa_v4.npz` height, crossfall and kerb profiles come from the
+[2022 LiDAR returns](track_reconstruction.md#loading-and-querying). Corners are banked
+about 3 to 8% towards the inside, La Source by about 8%. The edges are those of `spa_v3.npz`.
+
+The comparison itself also had an error. The feed reports speed about 0.10 s later than
+position, a delay found from kinematics alone. Correcting it lowers the RMS speed
+difference of the same car from 12.1 to 9.7 km/h.
+
+| Same line, delay corrected | Friction | Ideal lap, wing closed (s) | Robust loss, calibration / development |
+| --- | ---: | ---: | ---: |
+| Flat road | 1.87 | 102.660 | 70 / 71 |
+| Flat road | 1.80 | 103.918 | 89 / 88 |
+| Measured surface | 1.87 | 100.496 | 59 / 66 |
+| Measured surface | 1.80 | 101.729 | 56 / 59 |
+
+The surface explains the speeds better at the same friction, though the delay mattered
+more: without it the first row reads 98 / 100. The best friction is lower with banking,
+so the [banked profile](../configs/formula_vehicle_spa_banked.toml) sets 1.80 and changes
+nothing else. It was selected on calibration laps.
+
+Kerbs now act on the car. Each wheel pair on a kerb feels the measured slope, weighted by
+its share of the load, and the planner avoids parts higher than 5 cm. Three things are
+assumed: that limit, a kerb grip equal to asphalt, and no bounce or suspension. The driver
+below still completes 64/64 laps with kerbs at 80% of asphalt grip, 0.05 s slower, and
+0/64 at 60%.
+
+| Lap from the finish line (s) | 95% tyre use | 97% tyre use |
+| --- | ---: | ---: |
+| Certified plan without kerbs | 103.873 | |
+| Certified plan with kerbs | 102.492 | 101.801 |
+| Limit controller | 102.843 | 102.216 |
+| Policy, 256 × 256 network | 102.785 | 102.146 |
+| **Policy, 512 × 512 network** | **102.841** | |
+
+### Which policy, and why
+
+| Development tests | 97%, 256 | 95%, 256 | 95%, 256, wide starts | 95%, 512, wide starts |
+| --- | ---: | ---: | ---: | ---: |
+| Development cases | 26/26 | 26/26 | 25/26 and 26/26 | 26/26 |
+| Recovery starts | 63/64 | 63/64 | 63/64 twice | **64/64** |
+| Laps at 94% grip | 1/10 | 10/10 | 9/10 and 10/10 | 10/10 |
+| Failed random starts of 2,048 | 14 | 7 | 12 and 9 | 8 |
+
+At 94% grip the numerical controller also completes only 1/10 on the 97% plan, so that is
+a limit of the plan and not of learning. All other failures of the learned driver came
+from starts its teacher survives. They begin too fast or off the line at La Source, where
+training only used slow starts. Covering those starts helped only with a larger network.
+Restarting training cars shortly before their failures gave nothing measurable.
+
+The selected policy then completed **39/40** of an
+[independent protocol](../configs/training/spa_surface_independent_v2.toml) drawn after the
+selection, with 10/10 laps and a median of 105.230 s. The controller fails the same case,
+which reaches the La Source apex at 105 km/h where the plan has 70. An
+[earlier draw](../configs/training/spa_surface_independent.toml) had narrower starting
+ranges by mistake. The 256 policy completed 38/40 of it and the controller all 30 sections.
+
+A search over pedal and steering sequences shows that the failed start can be saved.
+Limiting front slip, limiting yaw rate and giving the brakes priority were each tried on
+2,048 other overspeed starts. None beat the 616 failures of the unchanged controller, so
+saving such starts probably needs a driver that plans ahead. This weakness is unresolved.
+
+| Section, against twelve qualifying laps | Lost on `spa_v3.npz` (s) | Lost now (s) | Slowest point, measured / now (km/h) |
+| --- | ---: | ---: | ---: |
+| Bruxelles | 0.55 | 0.36 | 124 / 120 |
+| Campus | 0.41 | 0.26 | 173 / 154 |
+| Les Combes | 0.46 | 0.25 | 172 / 162 |
+| La Source | 0.45 | 0.23 | 84 / 68 |
+| Bus Stop | 0.40 | 0.21 | 77 / 74 |
+| Whole lap | 3.19 | 2.04 | |
+
+The two columns differ in road surface, car friction and driver, so the gain cannot be
+assigned to one of them.
+
+At Campus and Speakers corner the measured minimum needs almost the whole legal width, with
+the centre of the car over the white line. The simulator ends a lap there and that rule
+was not changed.
+
+## Other circuits
+
+The [track builder](../scripts/build_provisional_track.py) makes other circuits from the
+published centrelines and widths of the
+[TUM racetrack database](https://github.com/TUMFTM/racetrack-database). On Spa its edges lie
+a median 0.4 to 0.7 m from the traced ones and its road is 0.85 m too narrow. These circuits
+have no measured crossfall or kerbs, and all but Silverstone are flat. Lap times on them
+compare drivers and do not predict real laps.
+
+Silverstone also uses twelve 2025 qualifying laps for position, height and DRS zones. The
+plan takes 89.117 s where the measured laps have a median of 85.5 s. With DRS closed it is
+8.6 km/h too slow on average, mostly in slow and medium corners, as Spa was before its
+crossfall was measured. Missing crossfall is a likely cause but not a tested one, and the
+published widths are not surveyed. An earlier version with an assumed 12 m road gave 86.166 s with a
+car of higher friction, which was closer by accident. The builder can read the
+1 m elevation model of the Environment Agency, but the server refused the download. That
+path has only been tested on synthetic data.
+
+Three questions are kept apart. Every driver gets a plan computed offline for the circuit,
+so the learned driver generalizes in driving and not in finding the line.
+
+The policy was trained on Spa, Austin, Hockenheim, Melbourne, Sakhir, São Paulo and Sepang
+together, with 128 cars on each. The four fresh circuits were picked before the last policy was
+trained and opened once after it was selected: Brands Hatch, Moscow, Nürburgring and Sochi. Each driver starts
+64 laps and 512 sections of 500 m at random places on every circuit, in the vectorized
+simulator. The [random-start script](../scripts/evaluate_random_starts.py) repeats this.
+
+| Laps completed without training there | Four fresh circuits | Zandvoort | Silverstone | Yas Marina |
+| --- | ---: | ---: | ---: | ---: |
+| Numerical controller | 256/256 | 64/64 | 64/64 | 64/64 |
+| Policy trained on Spa only | 0/256 | 0/64 | 0/64 | 0/64 |
+| Policy trained on seven circuits | 73/256 | 64/64 | 64/64 | 0/64 |
+| **The same, with mirrored samples** | **256/256** | 64/64 | 62/64 | 0/64 |
+
+On the fresh circuits the last policy also completes 2,046 of 2,048 sections, like the
+controller, and its median laps are within 0.2% of the controller's or faster.
+
+Mirroring came from the failures at Yas Marina. Its hairpins turn left, while every tight
+hairpin in training turns right, so the policy saw curvatures outside its training range.
+The car is symmetric, so each decision is now also learned reflected. That fixes all but
+one corner at Yas Marina, which still stops every lap. Yas Marina served development from
+then on and is no independent evidence. Silverstone and Zandvoort had been seen once, and
+all of these circuits have now been opened.
+
+Learning other circuits had no measurable cost on Spa, and this policy is the current
+driver. The last row is not an independent qualification, because the protocol had been
+opened for the policy in the middle column. The failed case is the same.
+
+| On Spa | Trained on Spa | Seven circuits, mirrored |
+| --- | ---: | ---: |
+| Finish line to finish line (s) | 102.841 | 102.787 |
+| Development cases, recovery starts | 26/26, 64/64 | 26/26, 64/64 |
+| Laps at 94% grip | 10/10 | 10/10 |
+| Failed random starts of 2,048 | 8 | 6 |
+| Cases of the opened v2 protocol | 39/40 | 39/40 |
+| Lost to the median qualifying lap (s) | 2.04 | 1.99 |
+
+Training needs a certified plan. Montreal, Monza, Suzuka and Spielberg fail the corridor
+check of the builder. Budapest, Catalunya, Shanghai, Mexico City, Norisring and
+Oschersleben fail in the planner. No check was relaxed for them.
+
 ## What the simulator supports
 
 The periodic fit achieved 0.07159 m pooled 3D error on three withheld laps
-from the same telemetry session. A separate map registration had 2.579 m
+from the same telemetry session. The feed snaps cars to a stored path, so this
+measures how well that path is reproduced and not how accurate the road is. A separate map registration had 2.579 m
 withheld XY RMS error. Those quantities describe different uncertainties.
-Only 28.76% of the provisional corridor uses paired, re-intersected paint
+Only 28.76% of the provisional corridor (42.4% in `spa_v2.npz`, 98.6% in `spa_v3.npz`) uses paired paint
 observations. The [geometry evidence](track_reconstruction.md) cannot confirm
 the complete race-day road.
 
