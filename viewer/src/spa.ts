@@ -3,7 +3,12 @@ import * as T from 'three';
 // Viewer row indices only. The restored edge is the anchor even where the
 // photographed stripe lies several metres inside or outside that edge.
 export function matchesSpa(hash: string, rows: number) {
-  return rows === 4782 && hash === '10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16';
+  return rows === 4782 && [
+    '10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16',
+    '8f52210ac05350f0c408006f1874f1c1a671564be895f90651c58f7901e2b241',
+    'c0eeb372d6ff29bf553bc416f12c045475f5da0dc264dda6bacaab12978252e9',
+    'b015014eb47feb8a76d166e0b5cd9f1e5a4bda984167d6120adfc38340711089',
+  ].includes(hash);
 }
 
 type Side = 'left' | 'right';

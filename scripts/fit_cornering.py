@@ -22,15 +22,18 @@ from formularl.spa_minimum_time import envelope_limits
 from formularl.spa_racing_line import Footprint, StationGrid, station_count
 from formularl.spa_racing_plan import PlannerSettings
 from formularl.spa_speed_profile import SlipDragEnvelope, solve_profile
-from formularl.spa_track import SpaTrack
+from formularl.spa_track import DEFAULT_SPA_GEOMETRY, SpaTrack
 from formularl.vehicle_forces import VehicleParameters
 
 BASE = Path("configs/formula_vehicle_calibrated_spa.toml")
 HUBER_KMH = 15.0
 
 
-def measured(track, root: Path, partition: str):
-    """Station, speed and wing state at each car sample, one tuple per lap."""
+def measured(track, root: Path, partition: str, delay_s: float = 0.0):
+    """Station, speed and wing state at each car sample, one tuple per lap.
+
+    ``delay_s`` is how late the speed channel runs behind the positions.
+    """
     station = np.arange(0, track.length_m, 2.0)
     centers = np.array([track.surface(float(s)).position[:2] for s in station])
     tree, laps = cKDTree(centers), []
@@ -41,7 +44,7 @@ def measured(track, root: Path, partition: str):
         along = np.unwrap(station[nearest], period=track.length_m)
         at = np.interp(
             car["lap_time_s"],
-            position["lap_time_s"],
+            position["lap_time_s"] + delay_s,
             np.maximum.accumulate(along),
             left=np.nan,
             right=np.nan,
@@ -125,19 +128,34 @@ def main():
     parser.add_argument(
         "--line", type=Path, default=Path("outputs/limit/plan/tyre-95/plan.npz")
     )
+    parser.add_argument("--geometry", type=Path, default=DEFAULT_SPA_GEOMETRY)
+    parser.add_argument(
+        "--spacing",
+        type=float,
+        default=8.0,
+        help="Speed grid in metres; coarse grids underestimate cornering speed",
+    )
+    parser.add_argument(
+        "--speed-delay",
+        type=float,
+        default=0.0,
+        help="Seconds the speed channel runs late, 0.1 for the Spa laps",
+    )
     parser.add_argument("--scan", action="store_true", help="Scan the prior ranges.")
     parser.add_argument("--holdout", action="store_true")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    track = SpaTrack.load()
+    track = SpaTrack.load(args.geometry)
     with np.load(args.line, allow_pickle=False) as plan:
         coefficients = plan["offset_coefficients_m"]
     knots = station_count(track.length_m, PlannerSettings().knot_spacing_m)
-    count = 2 * station_count(track.length_m, 8.0)
+    count = 2 * station_count(track.length_m, args.spacing)
     line = StationGrid(track, count, knots, Footprint()).line(coefficients)
     partitions = ["calibration", "development"] + ["holdout"] * args.holdout
-    laps = {name: measured(track, args.data, name) for name in partitions}
+    laps = {
+        name: measured(track, args.data, name, args.speed_delay) for name in partitions
+    }
     evaluate = partial(
         compare, line, FormulaDrivingEnv(track).road, track.length_m, laps
     )

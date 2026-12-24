@@ -1,7 +1,7 @@
 import { WebGLRenderer } from 'three';
 import { Cameras, views, type View } from './cameras';
 import { pipeline } from './render';
-import { makeFrame, readReplay, sampleReplay } from './replay';
+import { makeFrame, readReplay, sampleReplay, timeAtProgress } from './replay';
 import { loadScene } from './scene';
 import './style.css';
 
@@ -28,6 +28,17 @@ async function main() {
   const cameras = new Cameras(world.centers);
   const film = pipeline(renderer, world, cameras.camera);
   const frame = makeFrame();
+  const rival = world.ghostCsv && manifest.ghost
+    ? readReplay(world.ghostCsv, manifest.ghost.name, manifest.origin, world.elevation, manifest.ghost.lapTime) : null;
+  const rivalFrame = makeFrame(), rivalRow = get('rival'), rivalToggle = get<HTMLButtonElement>('ghost');
+  let ghostShown = rival !== null;
+  rivalRow.hidden = rivalToggle.hidden = !rival;
+  if (rival) rivalRow.querySelector('dt')!.textContent = `Gap to ${rival.name.toLowerCase()}`;
+  const toggleGhost = () => {
+    ghostShown = rival !== null && !ghostShown;
+    rivalToggle.setAttribute('aria-pressed', String(ghostShown));
+  };
+  rivalToggle.onclick = toggleGhost;
   const speed = get('speed'), clock = get('clock');
   const pedals = (['throttle', 'brake'] as const).map(name => {
     const row = get(name), percent = row.querySelector('.percent')!;
@@ -39,6 +50,11 @@ async function main() {
   });
   const drs = get('drs'), drsState = drs.querySelector('.state')!;
   drs.hidden = lap.samples.every(sample => sample.values.drs === null);
+  const real = get('real'), realSpeed = real.querySelector('.speed')!, gap = real.querySelector('.gap')!;
+  const noReal = lap.samples.every(sample => sample.values.realDelta === null);
+  for (const row of real.querySelectorAll<HTMLElement>('.measured')) row.hidden = noReal;
+  real.hidden = noReal && !rival;
+  const signed = (gap: number) => `${gap < 0 ? '−' : '+'}${Math.abs(gap).toFixed(2)} s`;
   const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-view]')];
 
   function show(view: View) {
@@ -53,6 +69,7 @@ async function main() {
     const view = views[Number(event.key) - 1];
     if (view) show(view);
     else if (event.key.toLowerCase() === 'c') show(views[(views.indexOf(cameras.view) + 1) % views.length]);
+    else if (event.key.toLowerCase() === 'g') toggleGhost();
     else if (event.code === 'Space') { event.preventDefault(); paused = !paused; }
   });
 
@@ -94,6 +111,12 @@ async function main() {
   function draw(elapsed: number) {
     sampleReplay(lap, time, frame);
     world.updateCar(frame);
+    if (rival) {
+      sampleReplay(rival, Math.min(time, rival.duration), rivalFrame);
+      world.updateGhost(rivalFrame, ghostShown);
+      const then = timeAtProgress(rival, frame.values.progress ?? 0);
+      if (then !== null) rivalRow.querySelector('dd')!.textContent = signed(time - then);
+    }
     cameras.update(elapsed, frame, time);
     inspect?.(cameras.camera);
     world.windTime.value = time;
@@ -110,6 +133,11 @@ async function main() {
     const open = (frame.values.drs ?? 0) > 0.5;
     drs.classList.toggle('open', open);
     drsState.textContent = open ? 'Open' : 'Closed';
+    const { realSpeed: pace, realDelta: delta } = frame.values;
+    if (pace !== null && delta !== null) {
+      realSpeed.textContent = `${Math.round(pace * 3.6)} km/h`;
+      gap.textContent = signed(delta);
+    }
   }
 
   let previous = 0, slow = 0, frames = 0;

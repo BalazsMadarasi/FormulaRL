@@ -13,6 +13,8 @@ const telemetry = {
   rearLoad: ['rear_normal_n', 'min_rear_normal_n'],
   left: ['left_clearance_m'],
   right: ['right_clearance_m'],
+  realSpeed: ['measured_speed_mps'],
+  realDelta: ['measured_delta_s'],
 } as const;
 
 type Channel = keyof typeof telemetry;
@@ -210,6 +212,21 @@ export function sampleReplay(replay: Replay, time: number, frame: ReplayFrame): 
     const next = b?.values[channel];
     frame.values[channel] = first !== null && next != null ? first + (next - first) * fraction : first;
   }
+}
+
+/** When the car first covered this distance from the start of its lap. */
+export function timeAtProgress(replay: Replay, progress: number): number | null {
+  const { samples } = replay;
+  let low = 0, high = samples.length - 1;
+  if ((samples[high].values.progress ?? -1) < progress) return null;
+  while (low + 1 < high) {
+    const middle = (low + high) >> 1;
+    if ((samples[middle].values.progress ?? 0) <= progress) low = middle;
+    else high = middle;
+  }
+  const a = samples[low], b = samples[high];
+  const from = a.values.progress ?? 0, to = b.values.progress ?? 0;
+  return a.time + (b.time - a.time) * (to > from ? (progress - from) / (to - from) : 0);
 }
 
 export function makeFrame(): ReplayFrame {

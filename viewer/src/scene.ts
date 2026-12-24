@@ -12,6 +12,7 @@ import { vehicle } from './vehicle';
 
 interface Kerb {
   width?: number;
+  rise?: number[] | null;
   first: number;
   last: number;
   side: 'left' | 'right';
@@ -33,6 +34,7 @@ export interface Manifest {
     kerbs?: Kerb[];
   };
   replay: { name: string; lapTime: number | null; banked: boolean | null };
+  ghost?: { name: string; lapTime: number | null } | null;
 }
 
 const lanes = 7;
@@ -109,10 +111,18 @@ function kerbs(data: Float32Array, ranges: Kerb[]) {
   const red = new T.Color('#b83c30'), yellow = new T.Color('#e3b844');
   const edge = new T.Vector3(), outward = new T.Vector3();
   // Same crossfall and first metre as verges(). Extend the feet below it.
-  function crossSection(row: number, column: number, width: number, taper: number) {
+  function crossSection(row: number, column: number, width: number, taper: number, rise?: number[] | null) {
     edge.fromArray(data, (row * lanes + column) * 6);
     outward.fromArray(data, (row * lanes + centerLane) * 6).sub(edge).normalize().negate();
-    return [[0, -0.035], [0, 0.009], [0.12, 0.035], [0.84, 0.059], [1, 0.012], [1, -0.045]]
+    // Measured heights above the extended road, every 0.25 m from its edge.
+    const height = (x: number) => {
+      const at = Math.min(width * x / 0.25, rise!.length - 1.001), i = Math.floor(at);
+      return Math.max(0.009, rise![i] + (rise![i + 1] - rise![i]) * (at - i) + 0.009);
+    };
+    const profile = rise
+      ? [[0, -0.035], ...[0, 0.25, 0.5, 0.75, 1].map(x => [x, height(x)]), [1, -0.045]]
+      : [[0, -0.035], [0, 0.009], [0.12, 0.035], [0.84, 0.059], [1, 0.012], [1, -0.045]];
+    return profile
       .map(([x, y]) => {
         const point = edge.clone().addScaledVector(outward, width * x * (0.65 + 0.35 * taper));
         point.y += y > 0 ? 0.006 + (y - 0.006) * taper : y;
@@ -127,15 +137,15 @@ function kerbs(data: Float32Array, ranges: Kerb[]) {
       }
     }
   }
-  for (const { first, last, side, width = 0.58 } of ranges) {
+  for (const { first, last, side, width = 0.58, rise } of ranges) {
     const column = side === 'left' ? 0 : lanes - 1;
-    let before = crossSection(first, column, width, 0);
+    let before = crossSection(first, column, width, 0, rise);
     cap(before, yellow);
     let run = 0;
     const bandLength = 2.15;
     for (let row = first; row < last; row++) {
       const taper = T.MathUtils.smoothstep(Math.min(row + 1 - first, last - row - 1), 0, 3);
-      const after = crossSection(row + 1, column, width, taper);
+      const after = crossSection(row + 1, column, width, taper, rise);
       const span = before[0].distanceTo(after[0]);
       let offset = 0;
       while (offset < span - 0.0001) {
@@ -415,10 +425,11 @@ export async function loadScene() {
   const buffer = async (name: string) => (await asset(name)).arrayBuffer();
   const { imagery, vegetation, structures = [] } = manifest.terrain;
   const isSpa = matchesSpa(manifest.geometrySha256, manifest.roadRows);
-  const [road, ground, csv, photo, trees, relief] = await Promise.all([
+  const [road, ground, csv, ghostCsv, photo, trees, relief] = await Promise.all([
     buffer(manifest.replay.banked ? 'road-banked.bin' : 'road.bin'),
     manifest.terrain.tiles.length ? buffer('terrain.bin') : null,
     asset('replay.csv').then(response => response.text()),
+    manifest.ghost ? asset('ghost.csv').then(response => response.text()) : null,
     imagery ? new T.TextureLoader().loadAsync(`${import.meta.env.BASE_URL}data/${imagery.file}`) : null,
     vegetation?.count ? buffer(vegetation.file) : null,
     imagery?.bounds && isSpa ? fetch(new URL('../spa-relief.bin', import.meta.url)).then(r => r.arrayBuffer()) : null,
@@ -446,7 +457,9 @@ export async function loadScene() {
     trackMaterial(pits ? gridPaint : '', pits ? gridNumbers() : null));
   surface.receiveShadow = true;
   scene.add(surface, roadPaint(data, manifest.roadRows));
-  const ranges = isSpa ? spaKerbs : manifest.terrain.kerbs ?? [];
+  // Kerbs with a width were measured. Earlier tracks use illustrative ones.
+  const measured = manifest.terrain.kerbs?.filter(kerb => kerb.width) ?? [];
+  const ranges = measured.length ? measured : isSpa ? spaKerbs : manifest.terrain.kerbs ?? [];
   if (ranges.length) scene.add(kerbs(data, ranges));
 
   let updateGrass = (_: T.Vector3) => {}, updateStands = (_: T.Vector3) => {};
@@ -479,6 +492,16 @@ export async function loadScene() {
   sky.frustumCulled = false;
   sky.renderOrder = -10;
   scene.add(car.root, sky);
+  const ghost = ghostCsv ? vehicle() : null;
+  const veil = new T.MeshStandardMaterial({ color: '#7fd0ff', emissive: '#1f6f9f', transparent: true, roughness: 0.4 });
+  ghost?.root.traverse(node => {
+    if (!(node instanceof T.Mesh)) return;
+    // Hide its contact shadow. A ghost has none.
+    if (node.material.transparent) node.visible = false;
+    node.material = veil;
+    node.castShadow = node.receiveShadow = false;
+  });
+  if (ghost) scene.add(ghost.root);
   await texturesReady();
 
   // Lay rubber where the car actually drives.
@@ -502,7 +525,7 @@ export async function loadScene() {
     line.needsUpdate = true;
   }
 
-  function updateCar(frame: ReplayFrame) {
+  function pose(car: ReturnType<typeof vehicle>, frame: ReplayFrame) {
     car.root.position.copy(frame.position);
     car.root.quaternion.copy(frame.rotation);
     // Illustrative steering ratio for the cockpit control only.
@@ -515,5 +538,14 @@ export async function loadScene() {
     }
   }
 
-  return { scene, car, sky, sunDirection, manifest, csv, centers, elevation, windTime, setReplay, updateCar, updateGrass, updateStands };
+  const updateCar = (frame: ReplayFrame) => pose(car, frame);
+  function updateGhost(frame: ReplayFrame, shown: boolean) {
+    if (!ghost) return;
+    // Two cars in the same place would flicker, so it appears once they part.
+    veil.opacity = 0.5 * T.MathUtils.smoothstep(frame.position.distanceTo(car.root.position), 2.5, 7);
+    ghost.root.visible = shown && veil.opacity > 0.01;
+    if (ghost.root.visible) pose(ghost, frame);
+  }
+
+  return { scene, car, sky, sunDirection, manifest, csv, ghostCsv, centers, elevation, windTime, setReplay, updateCar, updateGhost, updateGrass, updateStands };
 }

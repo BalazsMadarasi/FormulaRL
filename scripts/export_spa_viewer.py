@@ -14,17 +14,23 @@ from formularl.spa_track import BOUNDARY_SOURCES, DEFAULT_SPA_GEOMETRY, SpaTrack
 
 OUTPUT = Path("viewer/public/data")
 SCENE_SOURCES = Path("cache/independent/spa")
-DEFAULT_REPLAY = Path("outputs/limit/climb/policy/flying-lap/seed_1.csv")
+GEOMETRY = Path("outputs/spa_simulation/spa_v4.npz")
+DEFAULT_REPLAY = Path("outputs/limit/banked/policy-multi/flying-lap/seed_1.csv")
 FINISH_LINE_STATION_M = 6922.4  # Painted line, 26 m before station 0.
 DTM = SCENE_SOURCES
 HISTORICAL = Path("outputs/independent/spa/lidar/surface/geometry.csv")
 DTM_OFFSET_M = 0.954  # Historical DNG minus telemetry-local comparison fit.
 DTM_STEP_M = 5.0
 TILE_CELLS = 64
-# Illustrative strips selected at visible kerbs in the September imagery.
-KERB_GEOMETRY_SHA256 = (
-    "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16"
+MEASURED_LAPS = Path("outputs/calibration/dataset")
+# spa_v1 to spa_v4. Their edges differ, and their lengths by less than 3 m.
+SPA_GEOMETRY_SHA256 = (
+    "10f78e990aa75228e463247f1d725f0ed3f9d4a8847b06a45c13a8fedd31ac16",
+    "8f52210ac05350f0c408006f1874f1c1a671564be895f90651c58f7901e2b241",
+    "c0eeb372d6ff29bf553bc416f12c045475f5da0dc264dda6bacaab12978252e9",
+    "b015014eb47feb8a76d166e0b5cd9f1e5a4bda984167d6120adfc38340711089",
 )
+# Illustrative strips selected at visible kerbs in the September imagery.
 KERB_STATIONS = (
     (345, 374, "right"),  # La Source inner apex
     (1090, 1152, "left"),  # Eau Rouge / Raidillon
@@ -87,6 +93,12 @@ def rotation(track: SpaTrack) -> tuple[np.ndarray, np.ndarray]:
 
 
 def stations_for_road(geometry: Path, track: SpaTrack) -> np.ndarray:
+    if track.geometry_sha256 in SPA_GEOMETRY_SHA256[1:]:
+        # The viewer places kerbs and scenery by row, so keep the rows of spa_v1.
+        first = SpaTrack.load(DEFAULT_SPA_GEOMETRY)
+        rows = stations_for_road(DEFAULT_SPA_GEOMETRY, first)
+        places = [first.reference_station(s) for s in rows[:-1]]
+        return np.r_[[track.simulation_station(s) for s in places], track.length_m]
     with geometry.with_suffix(".stations.csv").open(
         newline="", encoding="utf-8"
     ) as file:
@@ -380,7 +392,35 @@ def wing_states(replay: Path, rows: list[dict], track: SpaTrack) -> list[int] | 
     ]
 
 
-def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
+def measured_columns(rows: list[dict], track: SpaTrack, data: Path) -> dict:
+    """Median speed of measured qualifying laps at each row, and time lost to them."""
+    from scripts.compare_telemetry import PARTITIONS, measured_median
+
+    grid, reference, *_ = measured_median(track, data, PARTITIONS)
+    period = track.reference_length_m
+    grid = np.r_[grid, grid + period, 2 * period]
+    speed = np.r_[reference["speed"], reference["speed"], reference["speed"][0]]
+    pace = 1 / speed
+    clock = np.r_[0, np.cumsum(np.diff(grid) * (pace[1:] + pace[:-1]) / 2)]
+    station = np.unwrap(
+        [track.reference_station(float(row["station_m"])) for row in rows],
+        period=period,
+    )
+    elapsed = np.array([float(row.get("elapsed_s") or row["time_s"]) for row in rows])
+    real = np.interp(station, grid, clock)
+    return {
+        "measured_speed_mps": np.interp(station, grid, speed),
+        "measured_delta_s": elapsed - elapsed[0] - (real - real[0]),
+    }
+
+
+def replay_asset(
+    replay: Path,
+    output: Path,
+    track: SpaTrack,
+    measured: Path | None = None,
+    file: str = "replay.csv",
+) -> dict:
     summary_file = replay.with_name("validation_summary.json")
     details = {"name": replay.stem, "lapTime": None, "banked": None}
     if summary_file.is_file():
@@ -407,7 +447,7 @@ def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
             raise ValueError("Expected a Spa trajectory CSV with time and XYZ fields.")
         rows = list(reader)
         start = float(rows[0]["station_m"])
-        if track.geometry_sha256 == KERB_GEOMETRY_SHA256 and (
+        if track.geometry_sha256 in SPA_GEOMETRY_SHA256 and (
             abs(start - FINISH_LINE_STATION_M) > 1
         ):
             raise ValueError(
@@ -420,9 +460,12 @@ def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
             fields.append("drs")
             for row, opened in zip(rows, wing, strict=True):
                 row["drs"] = opened
-        with (output / "replay.csv").open(
-            "w", encoding="utf-8", newline=""
-        ) as destination:
+        if measured is not None and measured.is_dir():
+            for name, values in measured_columns(rows, track, measured).items():
+                fields.append(name)
+                for row, value in zip(rows, values, strict=True):
+                    row[name] = f"{value:.3f}"
+        with (output / file).open("w", encoding="utf-8", newline="") as destination:
             writer = csv.DictWriter(
                 destination, fields, extrasaction="ignore", lineterminator="\n"
             )
@@ -433,8 +476,18 @@ def replay_asset(replay: Path, output: Path, track: SpaTrack) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--geometry", type=Path, default=DEFAULT_SPA_GEOMETRY)
+    parser.add_argument("--geometry", type=Path, default=GEOMETRY)
     parser.add_argument("--replay", type=Path, default=DEFAULT_REPLAY)
+    parser.add_argument(
+        "--ghost", type=Path, help="A second lap on the same track, shown translucent"
+    )
+    parser.add_argument("--ghost-name", default="Numerical driver")
+    parser.add_argument(
+        "--measured-laps",
+        type=Path,
+        default=MEASURED_LAPS,
+        help="Qualifying laps to compare the replay with, if present",
+    )
     parser.add_argument("--dtm-dir", type=Path, default=DTM)
     parser.add_argument("--scenery-dir", type=Path, default=SCENE_SOURCES)
     parser.add_argument("--no-scenery", action="store_true")
@@ -458,7 +511,19 @@ def main() -> None:
             args.dtm_dir,
             None if args.no_scenery else args.scenery_dir,
         )
-    if terrain.get("imagery") and flat.geometry_sha256 == KERB_GEOMETRY_SHA256:
+    if flat.kerbs:
+        places = np.array([flat.reference_station(s) for s in stations[:-1]])
+        terrain["kerbs"] = [
+            {
+                "first": int(np.searchsorted(places, kerb["start_m"])),
+                "last": int(np.searchsorted(places, kerb["stop_m"]) - 1),
+                "side": kerb["side"],
+                "width": kerb["width_m"],
+                "rise": kerb.get("rise_m"),
+            }
+            for kerb in flat.kerbs
+        ]
+    elif terrain.get("imagery") and flat.geometry_sha256 in SPA_GEOMETRY_SHA256:
         terrain["kerbs"] = [
             {
                 "first": int(np.searchsorted(stations, start)),
@@ -475,8 +540,12 @@ def main() -> None:
         "roadRows": len(stations),
         "historicalEvidence": HISTORICAL.is_file(),
         "terrain": terrain,
-        "replay": replay_asset(args.replay, output, flat),
+        "replay": replay_asset(args.replay, output, flat, args.measured_laps),
+        "ghost": None,
     }
+    if args.ghost is not None:
+        ghost = replay_asset(args.ghost, output, flat, file="ghost.csv")
+        manifest["ghost"] = {**ghost, "name": args.ghost_name}
     (output / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )

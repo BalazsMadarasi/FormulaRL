@@ -15,6 +15,11 @@
         <div id="brake"><dt>Brake</dt><dd class="bar"></dd><dd class="percent">0%</dd></div>
         <div id="drs" hidden><dt>DRS</dt><dd class="state">Closed</dd></div>
       </dl>
+      <dl id="real" hidden>
+        <div class="measured" title="Median of twelve 2025 Spa qualifying laps"><dt>Real qualifying</dt><dd class="speed"></dd></div>
+        <div class="measured"><dt>Gap to real lap</dt><dd class="gap"></dd></div>
+        <div id="rival" hidden><dt></dt><dd></dd></div>
+      </dl>
       <p><span id="speed">0</span><span class="unit">km/h</span><span id="clock">0:00.0</span></p>
     </div>
     <input id="scrub" type="range" min="0" step="0.2" value="0" aria-label="Lap time">
@@ -23,6 +28,7 @@
       <button type="button" data-view="onboard" aria-pressed="false">Onboard</button>
       <button type="button" data-view="trackside" aria-pressed="false">Trackside</button>
       <button type="button" data-view="helicopter" aria-pressed="false">Helicopter</button>
+      <button type="button" id="ghost" aria-pressed="true" title="Show or hide the ghost car (G)" hidden>Ghost</button>
     </nav>
     <p class="credits">
       Terrain and imagery © <a href="https://geoportail.wallonie.be/" target="_blank" rel="noopener">Service public de Wallonie</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>.

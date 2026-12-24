@@ -20,6 +20,11 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .pedals [hidden] { display: none; }
 .state { grid-column: 2 / 4; opacity: .85; }
 .open .state { color: #4fd685; font-weight: 600; opacity: 1; }
+#real { margin: 0 0 12px; padding-top: 9px; border-top: 1px solid rgb(255 255 255 / .16); font-size: 14px; }
+#real[hidden], #real [hidden], .views [hidden] { display: none; }
+#real div { display: flex; justify-content: space-between; gap: 12px; margin-top: 3px; }
+#real dt { opacity: .8; }
+#real dd { margin: 0; }
 #speed { min-width: 1.75em; font-size: 60px; font-weight: 300; line-height: 1; letter-spacing: -.03em; text-align: right; }
 .unit, #clock { font-size: 15px; }
 .unit { opacity: .8; }
@@ -39,6 +44,8 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   font: inherit; font-size: 14px; cursor: pointer; transition: background .2s, color .2s;
 }
 .views button:hover { color: #fff; }
+.views #ghost { margin-left: 6px; }
+.views button#ghost[aria-pressed="true"] { background: rgb(127 208 255 / .3); color: #fff; }
 .views button[aria-pressed="true"] { background: rgb(255 255 255 / .92); color: #101418; }
 .views button:focus-visible, .credits a:focus-visible, #scrub:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
