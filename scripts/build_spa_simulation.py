@@ -26,17 +26,25 @@ from formularl.spa_track import (
 
 FROZEN = Path("outputs/reconstruction/final")
 INDEPENDENT = Path("outputs/independent/spa")
+PAINT_DIR = INDEPENDENT / "lidar/september_boundaries"
 FROZEN_MANIFEST_DIGEST = (
     "102964db6864969d8dd88949f1676def4c2727b4d0f80466684952a3d6cd5712"
 )
 XY_FILTER_M = 2.0
 Z_FILTER_M = 6.0
+# LiDAR fits already average 8 m of road, so little further smoothing is needed.
+SURFACE_FILTER_M = 3.0
 SHIFT_FILTER_M = 9.0
 REFERENCE_CLEARANCE_M = 2.5
 NOMINAL_WIDTH_M = 12.0
 SHORT_GAP_M = 110.0
 WIDTH_TAPER_M = 40.0
 BANK_TAPER_M = 18.0
+PAINT_RESOLUTION = (
+    "Paint accepted. Telemetry positions from eight drivers in 2024 and 2025 repeat "
+    "one path within centimetres, so the feed stores a path and does not measure where "
+    "cars drove. Road survey lines agree with the paint here."
+)
 
 
 def _read_json(path: Path) -> dict:
@@ -220,6 +228,20 @@ def _historical_profile(
             ],
         },
     )
+
+
+def _measured_surface(table, s, period, telemetry) -> tuple[np.ndarray, np.ndarray]:
+    """Height in the telemetry datum and crossfall from the whole-lap LiDAR fit."""
+    spacing = period / len(s)
+    height, crossfall = (
+        gaussian_filter1d(
+            np.interp(s, table["reference_station_m"], table[name], period=period),
+            SURFACE_FILTER_M / spacing,
+            mode="wrap",
+        )
+        for name in ("height_m", "crossfall")
+    )
+    return height - np.median(height - telemetry), crossfall
 
 
 def _cartesian_polynomials(spline, stations: np.ndarray) -> np.ndarray:
@@ -433,7 +455,13 @@ def _query_accuracy(
     return accuracy
 
 
-def build(output: Path) -> dict:
+def build(
+    output: Path,
+    paint_dir: Path = PAINT_DIR,
+    trust_paint: bool = False,
+    kerbs: Path | None = None,
+    surface: Path | None = None,
+) -> dict:
     if output.suffix != ".npz":
         raise ValueError("The Spa geometry output must use the .npz extension.")
     if any(
@@ -449,7 +477,6 @@ def build(output: Path) -> dict:
         )
     protected = _verify_frozen()
     registration_path = INDEPENDENT / "registration/registration.json"
-    paint_dir = INDEPENDENT / "lidar/september_boundaries"
     paint_anchors = paint_dir / "anchors.csv"
     paint_sections = paint_dir / "cross_sections.csv"
     paint_summary = paint_dir / "summary.json"
@@ -523,11 +550,22 @@ def build(output: Path) -> dict:
     b, bank_source, historical = _historical_profile(
         lidar, original, smoothed, derivative, spacing
     )
+    measured_surface = None
+    if surface is not None:
+        measured_surface = _read_json(surface / "summary.json")
+        smoothed[:, 2], b = _measured_surface(
+            pd.read_csv(surface / "stations.csv"), s, ref_length, smoothed[:, 2]
+        )
+        provisional = _periodic_spline(q, _close(smoothed), 5)
+        bank_source = np.full(len(s), BANK_SOURCES.index("lidar_2022"), np.uint8)
     conflict_input = pd.read_csv(conflict_path)
-    conflict_start, conflict_end = _read_json(paint_summary)[
-        "nominally_outside_station_ranges_m"
-    ][0]
-    conflict = (s >= conflict_start) & (s <= conflict_end)
+    # Shorter ranges stay within the picking allowance.
+    conflict_start, conflict_end = max(
+        _read_json(paint_summary)["nominally_outside_station_ranges_m"],
+        key=lambda interval: interval[1] - interval[0],
+    )
+    disputed = (s >= conflict_start) & (s <= conflict_end)
+    conflict = disputed & (not trust_paint)
 
     # Gauss-Legendre quadrature of the provisional XY speed per input span.
     nodes, weights = np.polynomial.legendre.leggauss(8)
@@ -539,11 +577,11 @@ def build(output: Path) -> dict:
 
     # Invert the horizontal arc by interpolating the accumulated integral on the
     # independent ~1 m reference mesh. Use the same correspondence for profiles.
-    reference_stations = CubicSpline(
-        cumulative,
-        q - cumulative * (ref_length / length),
-        bc_type="periodic",
-    )(station) + station * (ref_length / length)
+    lag = q - cumulative * (ref_length / length)
+    lag[-1] = lag[0]  # Equal up to roundoff, but the periodic spline is strict.
+    reference_stations = CubicSpline(cumulative, lag, bc_type="periodic")(
+        station
+    ) + station * (ref_length / length)
     reference_stations[-1] = ref_length
     reference_stations[0] = 0.0
     sim_spline = _periodic_spline(
@@ -620,9 +658,10 @@ def build(output: Path) -> dict:
             ).tolist(),
             "policy": "Provisional path offsets use existing paint; re-intersect original picks, no edge widening. Absolute registration and event transfer remain unresolved.",
             "local_shift_m_range": [
-                float(shift[conflict].min()),
-                float(shift[conflict].max()),
+                float(shift[disputed].min()),
+                float(shift[disputed].max()),
             ],
+            **({"resolution": PAINT_RESOLUTION} if trust_paint else {}),
             "april_asphalt_minus_september_paint_m": model_conflict.april_2022_minus_september_2024_grid_m.tolist(),
             "picc_minus_september_paint_m": model_conflict.picc_vob_minus_sept_lateral_m.tolist(),
         },
@@ -726,6 +765,23 @@ def build(output: Path) -> dict:
         manifest_path = geometry_path.with_suffix(".manifest.json")
         np.savez_compressed(geometry_path, **arrays)
         manifest["geometry_sha256"] = _digest(geometry_path)
+        if kerbs is not None:
+            manifest["kerbs"] = _read_json(kerbs)["kerbs"]
+        if measured_surface is not None:
+            manifest["measured_surface"] = {
+                "epoch": measured_surface["epoch"],
+                "fitted_on_geometry_sha256": measured_surface["geometry_sha256"],
+                "stations_sha256": _digest(surface / "stations.csv"),
+                "gaussian_sigma_m": SURFACE_FILTER_M,
+                "note": "Height and linear crossfall of the whole lap. The survey predates the 2024 event.",
+            }
+            found = {
+                (k["side"], k["start_m"], k["stop_m"]): k["rise_m"]
+                for k in measured_surface["kerbs"]
+            }
+            for kerb in manifest.get("kerbs", []):
+                kerb["rise_m"] = found[kerb["side"], kerb["start_m"], kerb["stop_m"]]
+            manifest["kerb_rise_offsets_m"] = measured_surface["kerb_offsets_m"]
         manifest["query_accuracy"] = _query_accuracy(
             SpaTrack(arrays, manifest, historical_bank=False),
             provisional,
@@ -775,8 +831,22 @@ def build(output: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_SPA_GEOMETRY)
+    parser.add_argument("--paint-dir", type=Path, default=PAINT_DIR)
+    parser.add_argument("--kerbs", type=Path, help="Picks file with a kerbs list")
+    parser.add_argument(
+        "--surface",
+        type=Path,
+        help="Directory of scripts.measure_spa_surface with whole-lap height and crossfall",
+    )
+    parser.add_argument(
+        "--trust-paint",
+        action="store_true",
+        help="Do not flag paint that disagrees with the stored telemetry path",
+    )
     args = parser.parse_args()
-    manifest = build(args.output)
+    manifest = build(
+        args.output, args.paint_dir, args.trust_paint, args.kerbs, args.surface
+    )
     print(
         f"{args.output}: {manifest['simulation_horizontal_length_m']:.3f} m horizontal; "
         f"{manifest['simulation_3d_length_m']:.3f} m 3D"

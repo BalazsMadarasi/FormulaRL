@@ -160,7 +160,7 @@ def main() -> None:
         default=ROOT / "registration/registered_reference.csv",
     )
     parser.add_argument("--picks", type=Path, default=PICKS)
-    parser.add_argument("--additional-picks", type=Path)
+    parser.add_argument("--additional-picks", type=Path, nargs="+", default=[])
     parser.add_argument("--picc", type=Path, default=CACHE / "picc_road_lines.json")
     parser.add_argument("--images", type=Path, nargs="+")
     parser.add_argument("--output", type=Path, default=ROOT / "boundaries")
@@ -176,12 +176,12 @@ def main() -> None:
     reference = pd.read_csv(args.registered)
     picks = json.loads(args.picks.read_bytes())
     extension_ids: set[str] = set()
-    if args.additional_picks:
-        extension = json.loads(args.additional_picks.read_bytes())
+    for path in args.additional_picks:
+        extension = json.loads(path.read_bytes())
         for field in ("image_epoch", "position_interpretation_allowance_m"):
             if extension[field] != picks[field]:
                 raise ValueError(f"Additional picks disagree on {field}.")
-        extension_ids = {record["id"] for record in extension["sections"]}
+        extension_ids |= {record["id"] for record in extension["sections"]}
         picks["sections"].extend(extension["sections"])
         if len({record["id"] for record in picks["sections"]}) != len(
             picks["sections"]
@@ -333,7 +333,8 @@ def main() -> None:
             profile["left_feature_id"].str.split("/").str[0].isin(extension_ids)
         )
         additional = valid & is_additional
-        summary["inputs"]["additional_picks"] = fingerprint(args.additional_picks)
+        files = [fingerprint(path) for path in args.additional_picks]
+        summary["inputs"]["additional_picks"] = files[0] if len(files) == 1 else files
         summary["additional_fragments"] = {
             "ids": sorted(extension_ids),
             "supported_station_count": int(additional.sum()),

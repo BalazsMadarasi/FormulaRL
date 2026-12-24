@@ -197,6 +197,15 @@ and 7.88×10⁻¹⁶ m per reference metre squared.
 
 Same-session residual agreement measures spatial generalization in the
 available telemetry. The telemetry can share systematic position errors.
+
+A later check showed that it does. Across eight drivers in the 2024 and 2025 sessions,
+wet and dry, reported positions repeat one path within 2 to 4 cm sideways. No group of
+drivers repeats a line that closely, least of all in both wet and dry. Only the position
+along the path varies, so the feed must be snapping cars to a stored path. The residuals above show how well the fit reproduces
+that path. They say nothing about driven lines or road edges, and only the speed
+channel is evidence of how the cars were driven. This check read the positions of
+the two withheld 2025 laps, but not their speeds.
+
 Independent derivative accuracy, track boundaries and crossfall require
 external data.
 
@@ -262,6 +271,15 @@ surface fitting and tracing visible paint. Route geometry comes from
 [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under
 ODbL. Preserve attribution and applicable database share-alike terms.
 FIA documents provide context and stay local. Keep source metadata with derivatives.
+The tracked `configs/spa_september_boundary_*.json` files hold white-line and kerb
+positions read from the 2024 orthophoto. They are modified data © Service public de
+Wallonie, CC BY 4.0, and the imagery itself is not tracked.
+
+Other circuits use centrelines and widths of the
+[TUM racetrack database](https://github.com/TUMFTM/racetrack-database), LGPL-3.0, and for
+Silverstone positions from [OpenF1](https://openf1.org). Their files, and the track files
+derived from them, stay in the ignored `cache` and `outputs` directories. Check both
+sources' terms before redistributing any of them.
 
 ## Source, inventory and coverage
 
@@ -385,6 +403,31 @@ scientific trajectory results. The provisional reference is 6,956.066 m in
 | Transitions to nominal width | 1,119.96 | 16.10% |
 | 12 m nominal fallback | 3,130.89 | 45.00% |
 
+This table describes `spa_v1.npz`. In `spa_v2.npz`, further picks between 4,340 and
+5,410 m raise paired paint to 2,946.90 m (42.4%) and lower the nominal fallback to
+2,422.91 m (34.8%). Its horizontal length is 6,947.679 m, and it matches `spa_v1.npz`
+before 4,300 m. The disputed interval described below extends to 5,044.8 m in it.
+
+In `spa_v3.npz` every remaining gap was traced on the same photograph. Paired paint
+covers 6,861.76 m (98.6%), interpolation 96.00 m, and no nominal width is left. The
+PICC road survey, which was not used, lies a median 0.18 m from the traced lines. It
+does not confirm La Source, the foot of Kemmel, the end of the grid or the Bus Stop,
+where it follows other edges by up to several metres. At La Source the left line
+reaches about 24.7 m from the path but the search stops at 20 m, so the road there is
+slightly too narrow. Its manifest also lists 40 kerbs read from the photograph, with
+widths to about 0.2 m. This file has no kerb heights, so the simulator treats its kerbs
+as flat asphalt. The horizontal length is 6,951.372 m.
+
+`spa_v4.npz` replaces height and crossfall along the whole lap and adds kerb profiles,
+with unchanged edges. The [surface script](../scripts/measure_spa_surface.py) fits a plane
+that may bend along the road to the 2022 LiDAR returns between the white lines, a median
+1,772 returns every 2 m. Single returns scatter by 3.1 cm. Fits to the two sets of flight
+strips differ in crossfall by 0.07% of slope in the median and 0.22% at the 95th
+percentile. The road leans inward at 99% of corner stations. Kerb height is the median
+residual beyond the line over the length of a kerb. Exit kerbs are nearly flat and apex
+kerbs rise 5 to 14 cm within 0.6 m. The flights are from February and March 2022, before
+the 2024 photograph, and some kerbs may have been rebuilt since.
+
 The source paired coverage was 2,003.93 m. Reconstruction on the shifted
 cross sections retained 2,000.93 m, with a maximum 0.0126 m numerical
 discrepancy against the re-intersected limits. This number measures
@@ -405,7 +448,9 @@ changes its provisional path locally and re-intersects the same paint
 polylines. In the disputed interval the path shifts 2.43–4.16 m to the
 right and preserves the measured asymmetry. The original rigid transform
 and the paint stay fixed. The station table flags the absolute registration
-and event-date interpretation as unresolved. The default drive retained
+and event-date interpretation as unresolved. Because the
+stored path is not a driven line, `spa_v3.npz` accepts the paint here. The PICC survey
+agrees with it within a median 0.40 m. The default drive retained
 about 2.24 m minimum CG clearance in that interval in simulation.
 
 The default keeps all heights in telemetry-local metres. Its elevation range

@@ -21,7 +21,13 @@ GEOMETRY_VERSION = 1
 # Median stations where six 2025 qualifying laps opened and closed the rear wing.
 SPA_DRS_ZONES_M = ((1604.5, 2294.0), (6815.0, 263.0))
 BOUNDARY_SOURCES = ("nominal", "paint", "interpolation", "nominal_transition")
-BANK_SOURCES = ("zero_assumption", "historical_informed", "taper")
+BANK_SOURCES = ("zero_assumption", "historical_informed", "taper", "lidar_2022")
+
+# 2025 Formula 1 cars may be 2.0 m wide, on 0.305 m front and 0.405 m rear tyres.
+CAR_HALF_WIDTH_M = 1.0
+TYRE_WIDTH_M = 0.355
+# Heights of a kerb fade in over this distance at its ends.
+KERB_RAMP_M = 5.0
 
 Vector3 = tuple[float, float, float]
 HeightDerivatives = tuple[float, float, float, float, float]
@@ -100,9 +106,15 @@ class SpaTrack:
         self.reference_length_m = float(manifest["reference_3d_length_m"])
         self.max_curvature_inv_m = float(manifest["max_projection_curvature_inv_m"])
         self.min_station_metric = float(manifest["min_centerline_station_metric"])
-        self.historical_bank = historical_bank
+        # A surface measured along the whole lap is part of the track, not an option.
+        self.historical_bank = historical_bank or bool(manifest.get("measured_surface"))
         # Opening and closing stations. Without zones the wing stays closed.
         self.drs_zones: tuple[tuple[float, float], ...] = ()
+        # Measured kerbs beyond the white lines, in frozen reference stations.
+        self.kerbs: list[dict] = manifest.get("kerbs", [])
+        # Grip of a kerb relative to asphalt. No measurement exists, so dry paint
+        # counts as asphalt unless a study sets another value.
+        self.kerb_grip = 1.0
         xyz = arrays["xyz_coefficients"]
         profiles = arrays["profile_coefficients"]
         self._count = len(xyz)
@@ -147,6 +159,8 @@ class SpaTrack:
         self._xyz = tuple(tuple(map(tuple, row)) for row in xyz.tolist())
         self._profiles = tuple(tuple(map(tuple, row)) for row in profiles.tolist())
         self._index = cKDTree(xyz[:, :2, -1])
+        self._edges = profiles[:, :2].reshape(self._count, 8)
+        self._kerb_table = self._build_kerbs()
 
     @classmethod
     def load(
@@ -257,6 +271,100 @@ class SpaTrack:
             bool(conflict),
             BANK_SOURCES[bank if self.historical_bank else 0],
         )
+
+    def kerb_widths(self, station_m: float) -> tuple[float, float]:
+        """Kerb widths beyond the right and left white lines, zero without one."""
+        ref = self.reference_station(station_m)
+        widths = {"right": 0.0, "left": 0.0}
+        for kerb in self.kerbs:
+            if kerb["start_m"] <= ref <= kerb["stop_m"]:
+                widths[kerb["side"]] = max(widths[kerb["side"]], kerb["width_m"])
+        return widths["right"], widths["left"]
+
+    def kerb_reach(self, station_m: float, max_rise_m: float) -> tuple[float, float]:
+        """Distance beyond the right and left line at which a kerb gets this high."""
+        reach = {"right": float("inf"), "left": float("inf")}
+        ref = self.reference_station(station_m)
+        for kerb in self.kerbs if self.has_kerb_surface else ():
+            if kerb["start_m"] <= ref <= kerb["stop_m"]:
+                high = np.flatnonzero(np.asarray(kerb["rise_m"]) > max_rise_m)
+                if len(high):
+                    i = max(int(high[0]), 1)
+                    offsets = self.manifest["kerb_rise_offsets_m"][i - 1 : i + 1]
+                    rises = kerb["rise_m"][i - 1 : i + 1]
+                    side = kerb["side"]
+                    at = float(np.interp(max_rise_m, rises, offsets))
+                    reach[side] = min(reach[side], at)
+        return reach["right"], reach["left"]
+
+    def _build_kerbs(self) -> np.ndarray | None:
+        """Presence and measured rise by station, side (right, left) and offset."""
+        if not self.kerbs or "rise_m" not in self.kerbs[0]:
+            return None
+        offsets = np.asarray(self.manifest["kerb_rise_offsets_m"])
+        self._kerb_step = float(offsets[1])
+        table = np.zeros((self._count + 1, 2, len(offsets) + 1))
+        ref = self._reference_stations
+        for kerb in self.kerbs:
+            inside = np.minimum(ref - kerb["start_m"], kerb["stop_m"] - ref)
+            weight = np.clip(inside / KERB_RAMP_M, 0, 1)[:, None]
+            rise = np.asarray(kerb["rise_m"]) - kerb["rise_m"][0]
+            side = int(kerb["side"] == "left")
+            use = weight[:, 0] > table[:, side, 0]
+            table[use, side] = weight[use] * np.r_[1, rise]
+        return table
+
+    @property
+    def has_kerb_surface(self) -> bool:
+        return self._kerb_table is not None
+
+    def _rise(self, row: np.ndarray, offset: np.ndarray) -> np.ndarray:
+        """Interpolate rises stored from column 1 at a distance beyond the line."""
+        place = np.maximum(offset, 0) / self._kerb_step
+        low = np.minimum(place.astype(int), row.shape[-1] - 3)
+        a, b = (
+            np.take_along_axis(row, (low + k)[..., None], -1)[..., 0] for k in (1, 2)
+        )
+        return a + np.minimum(place - low, 1.0) * (b - a)
+
+    def kerb_contact(self, station_m, lateral_m) -> tuple:
+        """Slope and cover of the kerb under the right and the left wheels.
+
+        Slopes rise away from the road and are averaged over the tyre. Cover is the
+        share of the tyre beyond the white line. Accepts arrays of cars.
+        """
+        station = np.mod(station_m, self.length_m)
+        lateral = np.asarray(lateral_m, dtype=float)
+        index = np.minimum(
+            (station * self._inverse_spacing).astype(int), self._count - 1
+        )
+        t = station - index * self.spacing_m
+        edge = self._edges.take(index, axis=0).T
+        left = ((edge[0] * t + edge[1]) * t + edge[2]) * t + edge[3]
+        right = ((edge[4] * t + edge[5]) * t + edge[6]) * t + edge[7]
+        ahead = t * self._inverse_spacing
+        slopes, covers = [], []
+        for side, over in (
+            (0, right - lateral + CAR_HALF_WIDTH_M),
+            (1, lateral + CAR_HALF_WIDTH_M - left),
+        ):
+            row = (1 - ahead)[..., None] * self._kerb_table[index, side]
+            row = row + ahead[..., None] * self._kerb_table[index + 1, side]
+            outer = self._rise(row, over)
+            inner = self._rise(row, over - TYRE_WIDTH_M)
+            slopes.append((outer - inner) / TYRE_WIDTH_M)
+            covers.append(row[..., 0] * np.clip(over / TYRE_WIDTH_M, 0, 1))
+        return (*slopes, *covers)
+
+    def kerb_at(self, frame: TrackFrame, lateral_m: float) -> tuple[float, ...]:
+        """Scalar ``kerb_contact``, empty where no wheel reaches a white line."""
+        reach = CAR_HALF_WIDTH_M
+        if self._kerb_table is None or (
+            frame.right_limit_m + reach <= lateral_m <= frame.left_limit_m - reach
+        ):
+            return ()
+        values = self.kerb_contact(np.array(frame.station_m), np.array(lateral_m))
+        return tuple(float(v) for v in values)
 
     def in_drs_zone(self, station_m):
         """Whether the wing may open at one station or an array of them."""
