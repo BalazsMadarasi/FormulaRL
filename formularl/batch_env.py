@@ -7,6 +7,7 @@ the reference implementation for evaluation. Tests compare the two directly.
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -37,6 +38,7 @@ from formularl.vehicle_forces import (
     RoadPlane,
     VehicleParameters,
     contact_forces,
+    kerb_effect,
 )
 
 Array = np.ndarray
@@ -62,7 +64,7 @@ class RoadPoint(NamedTuple):
     tangent_x: Array
     tangent_y: Array
     curvature: Array
-    height: tuple[Array, Array, Array, Array, Array]
+    height: tuple[Array, ...]  # HeightDerivatives, with kerb contact where modelled
     left_limit: Array
     right_limit: Array
     valid: Array
@@ -86,14 +88,19 @@ class BatchDynamics:
     """Array counterpart of the varying-road bicycle and its Spa surface."""
 
     def __init__(self, track: SpaTrack, parameters: VehicleParameters, road: RoadPlane):
-        if track.historical_bank:
-            raise ValueError("The vectorized surface supports the zero-bank geometry.")
         self.track, self.parameters, self.road = track, parameters, road
         self.length_m = track.length_m
         self._spacing = track.spacing_m
         self._count = track._count
         self._xyz = np.asarray(track._xyz).reshape(self._count, 18)
         self._limits = np.asarray(track._profiles)[:, :2].reshape(self._count, 8)
+        self._bank = (
+            np.asarray(track._profiles)[:, 2] if track.historical_bank else None
+        )
+
+    @property
+    def banked(self) -> bool:
+        return self._bank is not None
 
     def _span(self, station: Array) -> tuple[Array, Array]:
         wrapped = np.mod(station, self.length_m)
@@ -140,6 +147,16 @@ class BatchDynamics:
             ((20 * a * t + 12 * b) * t + 6 * d) * t + 2 * e,
         )
 
+    def _crossfall(self, station: Array) -> tuple[Array, Array, Array]:
+        """Crossfall slope with its first two station derivatives."""
+        index, t = self._span(station)
+        a, b, d, e = self._bank.take(index, axis=0).T
+        return (
+            ((a * t + b) * t + d) * t + e,
+            (3 * a * t + 2 * b) * t + d,
+            6 * a * t + 2 * b,
+        )
+
     def project(self, x: Array, y: Array, station: Array) -> RoadPoint:
         """Newton projection from a nearby station, then the local height graph."""
         for _ in range(10):
@@ -164,16 +181,26 @@ class BatchDynamics:
         scale_rate = metric_rate * (1 - curvature * lateral) - (
             metric * curvature_rate * lateral
         )
-        slope = z1 / scale
-        htt = (z2 - slope * scale_rate) / (scale * scale)
-        htl = slope * metric * curvature / scale
+        if not self.banked:
+            slope = z1 / scale
+            htt = (z2 - slope * scale_rate) / (scale * scale)
+            htl = slope * metric * curvature / scale
+            gradient = slope * tx, slope * ty
+        else:
+            bank, bank1, bank2 = self._crossfall(station)
+            slope = (z1 + lateral * bank1) / scale
+            slope_rate = (z2 + lateral * bank2 - slope * scale_rate) / scale
+            htt = (slope_rate - bank * metric * curvature) / scale
+            htl = (bank1 + slope * metric * curvature) / scale
+            gradient = slope * tx - bank * ty, slope * ty + bank * tx
         height = (
-            slope * tx,
-            slope * ty,
+            *gradient,
             htt * tx * tx - 2 * htl * tx * ty,
             htt * tx * ty + htl * (tx * tx - ty * ty),
             htt * ty * ty + 2 * htl * tx * ty,
         )
+        if self.track.has_kerb_surface:
+            height += self.track.kerb_contact(station, lateral)
         left, right = self.limits(station)
         return RoadPoint(
             station, lateral, tx, ty, curvature, height, left, right, valid
@@ -205,7 +232,7 @@ class BatchDynamics:
         )
         g = STANDARD_GRAVITY_M_S2
         heading, u, v, r, steer = state[2:7]
-        zx, zy, zxx, zxy, zyy = height
+        zx, zy, zxx, zxy, zyy = height[:5]
         c, s = np.cos(heading), np.sin(heading)
         slope, cross = c * zx + s * zy, -s * zx + c * zy
         forward_sq = 1 + slope * slope
@@ -225,6 +252,17 @@ class BatchDynamics:
         downforce = q * downforce_area
         weight = p.mass_kg * inward
         total = weight + downforce
+        gravity_y = -g * cross / across
+        kerb_factor = 1.0
+        if len(height) > 5:
+            push, kerb_factor = kerb_effect(
+                height[5:],
+                r * u - gravity_y,
+                total / p.mass_kg,
+                p.cg_height_m,
+                self.track.kerb_grip,
+            )
+            gravity_y = gravity_y + push
         rolling = p.rolling_resistance_coefficient * np.maximum(total, 0.0)
         resist = (rolling + q * drag_area) / speed
 
@@ -244,7 +282,7 @@ class BatchDynamics:
         transfer = p.cg_height_m / p.wheelbase_m
 
         def tyre(spec, load, slip, request):
-            peak_y = np.maximum(self._peak(spec, load), 1e-12)
+            peak_y = np.maximum(kerb_factor * self._peak(spec, load), 1e-12)
             peak_x = spec.longitudinal_grip_ratio * peak_y
             fx = np.minimum(peak_x, np.maximum(-peak_x, request))
             pure = peak_y * np.tanh(spec.cornering_stiffness_n_per_rad * slip / peak_y)
@@ -285,9 +323,10 @@ class BatchDynamics:
         fy = sn * front_fx + cs * front_fy + rear_fy
         # Unresolved cars are rare. The scalar solver decides contact loss there.
         for i in np.flatnonzero(~valid & np.isfinite(total) & (total > 0)):
+            factor = float(np.broadcast_to(kerb_factor, total.shape)[i])
             exact = contact_forces(
                 p,
-                self.road,
+                replace(self.road, grip=self.road.grip * factor),
                 AeroForces(0.0, downforce[i], front_fraction[i] * downforce[i]),
                 inward[i],
                 steer[i],
@@ -304,7 +343,6 @@ class BatchDynamics:
                 rear_fx[i], rear_fy[i] = exact.rear.fx_n, exact.rear.fy_n
                 fx[i], fy[i] = exact.body_fx_n, exact.body_fy_n
         gravity_x = -g * slope / forward
-        gravity_y = -g * cross / across
         rates = np.empty_like(state)
         rates[0], rates[1], rates[2] = vx, vy, heading_rate
         rates[3] = (fx - resist * u) / p.mass_kg + gravity_x + r * v
@@ -421,6 +459,8 @@ class BatchSpaEnv(VecEnv):
         self.time_limit_s = time_limit_s
         self.section_length_m = section_length_m
         self.plan_speed_starts = plan_speed_starts
+        # Speeds of the starts that are not near the plan state.
+        self.start_speeds = (13.5, 16.5)
         self.rng = np.random.default_rng()
         fields = SPA_OBSERVATION_FIELDS if plan is None else SPA_PLAN_OBSERVATION_FIELDS
         low = np.full(len(fields), -np.finfo(np.float32).max, dtype=np.float32)
@@ -489,7 +529,7 @@ class BatchSpaEnv(VecEnv):
         radius = np.minimum(0.75, np.minimum(middle - right, left - middle) / 2)
         lateral = middle + rng.uniform(-1, 1, n) * radius
         heading = rng.uniform(-0.03, 0.03, n)
-        speed = rng.uniform(13.5, 16.5, n)
+        speed = rng.uniform(*self.start_speeds, n)
         if self.plan_speed_starts:
             plan = self.plan
             near = rng.random(n) < self.plan_speed_starts
@@ -550,11 +590,17 @@ class BatchSpaEnv(VecEnv):
             *(curvature(d) for d in SPA_CURVATURE_LOOKAHEAD_M),
         ]
         for distance in SPA_SURFACE_LOOKAHEAD_M:
-            *_, metric, metric_rate, c, t = dyn.centerline(s + distance)
+            *_, bent, metric, metric_rate, c, t = dyn.centerline(s + distance)
             z1, z2 = dyn._elevation(c, t)
             grade = z1 / metric
-            bend = (z2 - grade * metric_rate) / metric**2 / (1 + grade**2) ** 1.5
-            row = (grade, bend, np.zeros_like(s), *dyn.limits(s + distance))
+            bend = (z2 - grade * metric_rate) / metric**2
+            if dyn.banked:
+                bank = dyn._crossfall(s + distance)[0]
+                bend = (bend - bank * bent) / np.sqrt(1 + grade**2 + bank**2)
+                bend = bend / (1 + grade**2)
+            else:
+                bank, bend = np.zeros_like(s), bend / (1 + grade**2) ** 1.5
+            row = (grade, bend, bank, *dyn.limits(s + distance))
             columns += [v / k for v, k in zip(row, SPA_PREVIEW_SCALES, strict=True)]
         if self.plan is not None:
             columns += self._plan_columns(s)

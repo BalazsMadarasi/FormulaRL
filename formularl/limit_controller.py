@@ -34,6 +34,13 @@ RICCATI_STEPS = 160
 # Front slip limit, in units of peak force over stiffness. tanh(2.3) is 0.98.
 PEAK_SLIP = 2.3
 TRIM_STEPS = 20
+# Slow down when the drift predicted this far ahead takes these shares of the room
+# between the planned line and the nearest edge: none at the first, all at the second.
+DRIFT_PREVIEW_S = 0.5
+DRIFT_SHARES = (0.4, 0.8)
+LIFT_MPS2 = 12.0
+# Slowing down stops helping well below the planned speed.
+LIFT_SPEEDS = (0.6, 0.8)
 CHUNK = 2048
 
 
@@ -93,6 +100,9 @@ class LimitController:
         x, y, heading = self._pose(station)
         curvature = self._line(station)[2]
         point = dyn.project(x, y, station)
+        self.room = self._room(
+            planned[::m], point.left_limit[::m], point.right_limit[::m]
+        )
         segment = np.searchsorted(self.plan.station, station, side="right") - 1
         acceleration = np.where(
             np.tile(LEVELS, n) >= 1.0,
@@ -121,9 +131,35 @@ class LimitController:
         self.trim = np.stack((trim[1], trim[0], yaw, trim[2]), axis=-1).reshape(n, m, 4)
         self._regulator(station, speed, trim[3])
 
+    def _room(self, speed, left, right) -> Array:
+        """Least distance from the line to the left and right edge in the next second."""
+        offset = self._line(self.station)[0]
+        now = np.column_stack((left - offset, offset - right))
+        reach = np.ceil(speed / self.spacing).astype(int)
+        least = now.copy()
+        for ahead in range(1, reach.max() + 1):
+            inside = (ahead <= reach)[:, None]
+            least = np.where(inside, np.minimum(least, np.roll(now, -ahead, 0)), least)
+        return least
+
+    def _drift_risk(self, state, point) -> Array:
+        """How urgently a car leaving the line must slow down to stay on the road."""
+        offset, heading, _ = self._line(point.station)
+        course = state[2] + np.arctan2(state[4], state[3])
+        rate = np.hypot(state[3], state[4]) * np.sin(_wrap(course - heading))
+        error = point.lateral - offset
+        drift = error + DRIFT_PREVIEW_S * rate
+        index = np.mod(point.station, self.plan.period) / self.spacing
+        room = self.room[np.minimum(index.astype(int), len(self.station) - 1)]
+        room = np.maximum(np.where(drift > 0, room[:, 0], room[:, 1]), 0.1)
+        low, high = DRIFT_SHARES
+        share = np.clip((np.abs(drift) / room - low) / (high - low), 0, 1)
+        # A car already returning to its line needs grip for that, not braking.
+        return np.where(error * rate > 0, share, 0.0)
+
     def _available(self, station, speed, point, heading, curvature) -> Array:
         """Largest planned acceleration that keeps both axles within the budget."""
-        zx, zy, zxx, zxy, zyy = point.height
+        zx, zy, zxx, zxy, zyy = point.height[:5]
         c, s = np.cos(heading), np.sin(heading)
         slope, cross = c * zx + s * zy, -s * zx + c * zy
         forward, normal = np.sqrt(1 + slope**2), np.sqrt(1 + slope**2 + cross**2)
@@ -131,7 +167,7 @@ class LimitController:
         bend = (zxx * c * c + 2 * zxy * c * s + zyy * s * s) / normal / forward**2
         line = LineSamples(
             station,
-            zeros,
+            point.lateral,
             zeros,
             np.column_stack((c / forward, s / forward, slope / forward)),
             np.column_stack((zeros, zeros, cross / normal / forward)),
@@ -364,6 +400,13 @@ class LimitController:
         acceleration = plan.segment_acceleration[segment] + self.speed_gain * (
             target - speed
         )
+        low, high = LIFT_SPEEDS
+        risk = self._drift_risk(state, point) * np.clip(
+            (speed / target - low) / (high - low), 0, 1
+        )
+        acceleration = np.minimum(
+            acceleration, (1 - risk) * acceleration - risk * LIFT_MPS2
+        )
 
         # Coasting forces at the present state give the speed-hold demand.
         free = np.zeros_like(speed)
@@ -378,13 +421,14 @@ class LimitController:
             # Braking closes the wing, so budget with the loads that follow.
             wing = wing & ~closing
         drive = np.minimum(p.max_drive_force_n, p.max_wheel_power_w / speed)
-        # Cornering force each axle uses now. It has priority over the pedal.
-        axles = (
-            (p.front_tyre, forces.front_load, forces.front_utilization),
-            (p.rear_tyre, forces.rear_load, forces.rear_utilization),
-        )
-        lateral = [
-            np.minimum(used, 1) * dyn._peak(tyre, load) for tyre, load, used in axles
+        # Cornering has priority over the pedal. Its force follows from the present
+        # slip, stored as the linear force the tyre would give without saturation.
+        axles = [
+            (tyre, dyn._peak(tyre, load) * np.arctanh(np.minimum(used, 1 - 1e-9)))
+            for tyre, load, used in (
+                (p.front_tyre, forces.front_load, forces.front_utilization),
+                (p.rear_tyre, forces.rear_load, forces.rear_utilization),
+            )
         ]
         total = forces.front_load + forces.rear_load
         share = p.front_brake_fraction
@@ -393,15 +437,15 @@ class LimitController:
             # Budget with the axle loads that this pedal force itself creates.
             shift = p.cg_height_m / p.wheelbase_m * force
             front = np.clip(forces.front_load - shift, 0.0, total)
-            spare = [
-                tyre.longitudinal_grip_ratio
-                * np.sqrt(
-                    np.maximum((self.fraction * dyn._peak(tyre, load)) ** 2 - fy**2, 0)
+            spare = []
+            for (tyre, linear), load in zip(axles, (front, total - front)):
+                peak = np.maximum(dyn._peak(tyre, load), 1e-9)
+                used = np.tanh(linear / peak)
+                spare.append(
+                    tyre.longitudinal_grip_ratio
+                    * peak
+                    * np.sqrt(np.maximum(self.fraction**2 - used**2, 0))
                 )
-                for (tyre, _, _), load, fy in zip(
-                    axles, (front, total - front), lateral
-                )
-            ]
             braking = np.minimum(spare[0] / share, spare[1] / (1 - share))
             force = np.clip(demand, -braking, np.minimum(spare[1], drive))
         return np.clip(
@@ -422,7 +466,13 @@ class LimitController:
                     frame.curvature_inv_m,
                 )
             ),
-            tuple(np.array([v]) for v in info["surface"].height_derivatives),
+            tuple(
+                np.array([v])
+                for v in (
+                    *info["surface"].height_derivatives,
+                    *self.dynamics.track.kerb_at(frame, info["lateral_m"]),
+                )
+            ),
             np.array([frame.left_limit_m]),
             np.array([frame.right_limit_m]),
             np.array([True]),

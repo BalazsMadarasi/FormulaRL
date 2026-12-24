@@ -13,6 +13,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
 
+from formularl.batch_env import BatchDynamics
 from formularl.spa_controller import MIN_PLAN_SPEED_MPS, SpaPlanLimits
 from formularl.spa_racing_line import (
     Footprint,
@@ -37,9 +38,16 @@ from formularl.spa_speed_profile import (
     track_envelope,
 )
 
+# The certified speed is the worst case over each segment, so its error falls only
+# linearly with spacing. At 2 m it costs about 0.7 s per lap, at 1 m half of that.
+PLANNER = PlannerSettings(profile_spacing_m=1.0, speed_step_mps=0.25)
 FORCE_SCALE_N = 1e4
 JERK_SCALE_MPS3 = 100.0
 VIOLATION_PENALTY = 0.2
+CORRIDOR_PENALTY_S_PER_M = 1.0
+REPAIRS = 20
+REPAIR_ITERATIONS = 6
+REPAIR_REACH_M = 4.0
 
 
 def envelope_limits(tyre_fraction: float) -> SpaPlanLimits:
@@ -60,9 +68,10 @@ class MinimumTimeSettings:
 
 
 class _Problem:
-    def __init__(self, track, grid, parameters, road, fraction, settings):
+    def __init__(self, track, grid, parameters, road, fraction, settings, corridor):
         self.grid, self.parameters, self.road = grid, parameters, road
         self.fraction, self.settings = fraction, settings
+        self.lower, self.upper = corridor
         self.envelope = track_envelope(track)
         self.count = len(grid.station)
         ones = np.ones(self.count)
@@ -101,17 +110,18 @@ class _Problem:
         return limits, length, line.curvature
 
     def merit(self, coefficients, w):
-        limits, length, curvature = self.local(
-            [b @ coefficients for b in self.grid.basis], w, self.difference @ w
-        )
+        offsets = [b @ coefficients for b in self.grid.basis]
+        limits, length, curvature = self.local(offsets, w, self.difference @ w)
+        outside = np.maximum(offsets[0] - self.upper, self.lower - offsets[0])
         speed = np.sqrt(w)
         return (
             (2 * length / (speed + np.roll(speed, -1))).sum()
             + VIOLATION_PENALTY * np.maximum(limits, 0).max(axis=0).sum()
+            + CORRIDOR_PENALTY_S_PER_M * np.maximum(outside, 0).sum()
             + self.roughness(curvature, w)
         )
 
-    def step(self, coefficients, w, bounds, offset_step, speed_step):
+    def step(self, coefficients, w, offset_step, speed_step):
         """Solve one linearized program inside the trust region."""
         basis, n = self.grid.basis, self.count
         offsets = [b @ coefficients for b in basis]
@@ -159,16 +169,11 @@ class _Problem:
             for s in (1, -1)
         ]
         change, jerk = change @ curvature, jerk @ curvature
-        lower, upper = bounds
+        rows += [sp.hstack((s * basis[0], empty, empty, empty, empty)) for s in (1, -1)]
         size = len(coefficients)
         box = np.concatenate(
             (
-                np.column_stack(
-                    (
-                        np.maximum(lower - coefficients, -offset_step),
-                        np.minimum(upper - coefficients, offset_step),
-                    )
-                ),
+                np.tile((-offset_step, offset_step), (size, 1)),
                 np.column_stack(
                     (
                         np.maximum(-speed_step * w, MIN_PLAN_SPEED_MPS**2 - w),
@@ -187,7 +192,15 @@ class _Problem:
                 np.full(n, 10 * JERK_SCALE_MPS3 * self.settings.jerk_variation_s),
             ],
             A_ub=sp.vstack(rows).tocsr(),
-            b_ub=np.r_[(-limits).ravel(), -change, change, limit - jerk, limit + jerk],
+            b_ub=np.r_[
+                (-limits).ravel(),
+                -change,
+                change,
+                limit - jerk,
+                limit + jerk,
+                self.upper - offsets[0],
+                offsets[0] - self.lower,
+            ],
             bounds=box,
             method="highs-ipm",
         )
@@ -196,17 +209,49 @@ class _Problem:
         return result.x[:size], result.x[size : size + n]
 
 
+def footprint_residuals(grid, line, footprint, dynamics):
+    """Spare room of the car body beyond its margin at the left and right edges."""
+    heading = np.arctan2(line.tangent[:, 1], line.tangent[:, 0])
+    c, s = np.cos(heading), np.sin(heading)
+    left = np.full(len(heading), np.inf)
+    right = left.copy()
+    for along in (-footprint.rear_m, 0.0, footprint.front_m):
+        for across in (-footprint.half_width_m, footprint.half_width_m):
+            point = dynamics.project(
+                line.position[:, 0] + along * c - across * s,
+                line.position[:, 1] + along * s + across * c,
+                grid.station,
+            )
+            index = np.mod(point.station / grid.station[1], len(grid.station))
+            near = index.astype(int)
+            margin = np.maximum(
+                grid.margins,
+                np.maximum(
+                    grid.margins[near], grid.margins[(near + 1) % len(grid.margins)]
+                ),
+            )
+            left = np.minimum(left, point.left_limit - point.lateral - margin[:, 1])
+            right = np.minimum(right, point.lateral - point.right_limit - margin[:, 0])
+    return left, right
+
+
 def optimize_line(
-    track, parameters, road, fraction, coefficients, bounds, footprint, settings
+    track, parameters, road, fraction, coefficients, footprint, settings, fine
 ):
-    """Improve a feasible spline and return it with the merit history."""
+    """Improve a feasible spline and return it with the merit history.
+
+    The corridor bounds the centre of the car. Where the body still crosses its
+    margin on the ``fine`` grid, the corridor is tightened and the line improved again.
+    """
     grid = StationGrid(
         track,
         station_count(track.length_m, 2 * settings.sample_spacing_m),
         len(coefficients),
         footprint,
     )
-    problem = _Problem(track, grid, parameters, road, fraction, settings)
+    problem = _Problem(
+        track, grid, parameters, road, fraction, settings, grid.corridor(footprint)
+    )
     line = grid.line(coefficients)
     start = solve_profile(
         line,
@@ -224,11 +269,37 @@ def optimize_line(
         np.r_[grid.station[::2], track.length_m],
         np.r_[start.speed, start.speed[0]] ** 2,
     )
+    dynamics = BatchDynamics(track, parameters, road)
+    history = []
+    for repair in range(REPAIRS + 1):
+        count = REPAIR_ITERATIONS if repair else settings.iterations
+        coefficients, w = _improve(problem, coefficients, w, count, history)
+        rooms = footprint_residuals(fine, fine.line(coefficients), footprint, dynamics)
+        if min(room.min() for room in rooms) >= 0:
+            break
+        for room, edge, sign in zip(
+            rooms, (problem.upper, problem.lower), (-1, 1), strict=True
+        ):
+            bad = np.flatnonzero(room < 0)
+            if len(bad):
+                away = grid.station - fine.station[bad][:, None]
+                period = track.length_m
+                away = np.abs((away + period / 2) % period - period / 2)
+                needed = np.where(
+                    away <= REPAIR_REACH_M, 0.01 - 1.2 * room[bad][:, None], 0
+                )
+                edge += sign * needed.max(axis=0)
+    return coefficients, history, repair
+
+
+def _improve(problem, coefficients, w, iterations, history):
+    """Sequential linear programs from one iterate until the merit settles."""
+    settings = problem.settings
     offset_step, speed_step = settings.offset_step_m, settings.speed_step_fraction
     merit = problem.merit(coefficients, w)
-    history = [merit]
-    for _ in range(settings.iterations):
-        step = problem.step(coefficients, w, bounds, offset_step, speed_step)
+    history.append(merit)
+    for _ in range(iterations):
+        step = problem.step(coefficients, w, offset_step, speed_step)
         if step is None:
             # Interior point failures are numerical. A smaller region changes scaling.
             offset_step, speed_step = offset_step / 2, speed_step / 2
@@ -249,7 +320,7 @@ def optimize_line(
         if merit - trial < 1e-3:
             break
         merit = trial
-    return coefficients, history
+    return coefficients, w
 
 
 def minimum_time_plan(
@@ -264,7 +335,7 @@ def minimum_time_plan(
     settings: MinimumTimeSettings | None = None,
 ) -> RacingPlan:
     """Optimize, certify and write one plan at a fraction of peak tyre force."""
-    planner = planner or PlannerSettings()
+    planner = planner or PLANNER
     footprint = footprint or Footprint()
     settings = settings or MinimumTimeSettings()
     output.mkdir(parents=True, exist_ok=True)
@@ -287,38 +358,34 @@ def minimum_time_plan(
     )
     bounds = fine.coefficient_bounds(footprint)
     _, fit = minimum_curvature(coarse, bounds, planner.curvature_iterations)
-    optimized, history = optimize_line(
-        track, parameters, road, fraction, fit.x, bounds, footprint, settings
+    coefficients, history, repairs = optimize_line(
+        track, parameters, road, fraction, fit.x, footprint, settings, fine
     )
-    # Back off toward the minimum-curvature line until the dense audit passes.
-    for blend in (1.0, 0.9, 0.75, 0.5):
-        coefficients = fit.x + blend * (optimized - fit.x)
-        line, audit_line = coarse.line(coefficients), fine.line(coefficients)
-        profile, stats = _audited_profile(
-            line,
-            audit_line,
-            parameters,
-            road,
-            limits,
-            None,
-            planner.speed_step_mps,
-            local=True,
-            envelope_type=track_envelope(track),
-            slowing=True,
-        )
-        geometry = geometry_report(fine, audit_line, footprint)
-        geometry.update(seam_report(seam.line(coefficients)))
-        length_delta = geometry["path_length_m"] - float(line.segment_lengths.sum())
-        geometry["feasible"] = geometry["feasible"] and geometry["seam_continuous"]
-        geometry["coarse_to_fine_length_delta_m"] = length_delta
-        geometry["discretization_checks_passed"] = bool(
-            abs(stats["time_discretization_delta_s"]) <= 0.10
-            and abs(length_delta) <= 0.10
-        )
-        if geometry["feasible"] and geometry["discretization_checks_passed"]:
-            break
-    else:
-        raise ValueError("No optimized line passed the dense geometry audit")
+    line, audit_line = coarse.line(coefficients), fine.line(coefficients)
+    geometry = geometry_report(fine, audit_line, footprint)
+    geometry.update(seam_report(seam.line(coefficients)))
+    geometry["feasible"] = geometry["feasible"] and geometry["seam_continuous"]
+    if not geometry["feasible"]:
+        raise ValueError("The optimized line failed the dense geometry audit")
+    profile, stats = _audited_profile(
+        line,
+        audit_line,
+        parameters,
+        road,
+        limits,
+        None,
+        planner.speed_step_mps,
+        local=True,
+        envelope_type=track_envelope(track),
+        slowing=True,
+    )
+    length_delta = geometry["path_length_m"] - float(line.segment_lengths.sum())
+    geometry["coarse_to_fine_length_delta_m"] = length_delta
+    geometry["discretization_checks_passed"] = bool(
+        abs(stats["time_discretization_delta_s"]) <= 0.10 and abs(length_delta) <= 0.10
+    )
+    if not geometry["discretization_checks_passed"]:
+        raise ValueError("The optimized line failed the discretization audit")
     (output / ".gitignore").write_text("*\n", encoding="utf-8")
     metadata = {
         "context": _context(track, parameters, road, limits, MAX_SPEED_GRID_MPS),
@@ -327,7 +394,7 @@ def minimum_time_plan(
         "footprint": asdict(footprint),
         "geometry": geometry,
         "profile": stats,
-        "line_blend": blend,
+        "corridor_repairs": repairs,
         "merit_history_s": history,
     }
     folder = output / f"tyre-{round(100 * fraction)}"

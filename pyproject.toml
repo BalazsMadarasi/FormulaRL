@@ -21,7 +21,7 @@ sentry = ["sentry-sdk>=2.78,<3"]
 packages = ["formularl"]
 
 [tool.setuptools.data-files]
-"share/formularl/configs" = ["configs/formula_vehicle_calibrated_spa.toml", "configs/formula_vehicle_spa_cornering.toml", "configs/formula_vehicle.toml"]
+"share/formularl/configs" = ["configs/formula_vehicle_calibrated_spa.toml", "configs/formula_vehicle_spa_cornering.toml", "configs/formula_vehicle_spa_banked.toml", "configs/formula_vehicle.toml"]
 
 [tool.ruff.lint]
 extend-select = ["I"]

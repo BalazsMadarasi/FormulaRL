@@ -1,6 +1,8 @@
 """Quasi-steady axle-constrained speed profiles for periodic Spa trajectories."""
 
-from dataclasses import dataclass, replace
+import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, fields, replace
 from functools import partial
 from math import ceil, sqrt
 
@@ -8,13 +10,24 @@ import numpy as np
 
 from formularl.spa_controller import MIN_AXLE_LOAD_N, MIN_PLAN_SPEED_MPS, SpaPlanLimits
 from formularl.spa_racing_line import LineSamples
-from formularl.vehicle_forces import STANDARD_GRAVITY_M_S2, RoadPlane, VehicleParameters
+from formularl.vehicle_forces import (
+    STANDARD_GRAVITY_M_S2,
+    RoadPlane,
+    VehicleParameters,
+    kerb_effect,
+)
 
 MAX_SPEED_GRID_MPS = 100.0
+# Stations are independent, and small blocks keep their force tables in cache.
+BLOCK_SAMPLES = 128
+WORKERS = min(8, os.cpu_count() or 1)
 
 
 class ForceEnvelope:
     """Approximate steady yaw balance and longitudinal load transfer in the path frame."""
+
+    # Share of tyre and drive force withheld at each sample.
+    reserve: float | np.ndarray = 0.0
 
     def __init__(
         self,
@@ -22,6 +35,7 @@ class ForceEnvelope:
         w: np.ndarray,
         parameters: VehicleParameters,
         road: RoadPlane,
+        kerbs=None,
     ):
         self.parameters = parameters
         self.road = road
@@ -38,6 +52,17 @@ class ForceEnvelope:
         self.rolling = parameters.rolling_resistance_coefficient * np.maximum(
             0, self.weight + self.downforce
         )
+        self.grip = road.grip
+        if kerbs is not None:
+            push, factor = kerb_effect(
+                kerbs.kerb_contact(line.station, line.offset),
+                self.lateral_force / parameters.mass_kg,
+                (self.weight + self.downforce) / parameters.mass_kg,
+                parameters.cg_height_m,
+                kerbs.kerb_grip,
+            )
+            self.lateral_force = self.lateral_force - parameters.mass_kg * push
+            self.grip = road.grip * factor
         self.coast = (
             self.rolling
             + q * aero.drag_area_m2
@@ -64,7 +89,7 @@ class ForceEnvelope:
     def utilization(self, tyre, load, fx, share):
         # Vectorized equivalent of tyre_peak_force and the tyre ellipse.
         peak = (
-            self.road.grip
+            self.grip
             * tyre.friction_coefficient
             * tyre.reference_load_n
             * (np.maximum(load, 0) / tyre.reference_load_n)
@@ -93,9 +118,12 @@ class ForceEnvelope:
     def feasible(self, acceleration, limits):
         front, rear, load, demand = self.evaluate(acceleration)
         return (
-            (np.maximum(front, rear) <= limits.tyre_capacity_fraction)
+            (
+                np.maximum(front, rear)
+                <= limits.tyre_capacity_fraction * (1 - self.reserve)
+            )
             & (load >= MIN_AXLE_LOAD_N)
-            & (demand <= self.drive)
+            & (demand <= self.drive * (1 - self.reserve))
             & (demand >= -self.parameters.max_brake_force_n)
             & (np.abs(self.lateral_accel) <= limits.lateral_acceleration_mps2)
         )
@@ -137,10 +165,11 @@ class DrsEnvelope(SlipDragEnvelope):
     """Open the rear wing inside the track's zones unless the car is braking."""
 
     def __init__(self, line, w, parameters, road, *, track):
-        super().__init__(line, w, parameters, road)
+        kerbs = track if track.has_kerb_surface else None
+        super().__init__(line, w, parameters, road, kerbs)
         self.zone = track.in_drs_zone(line.station)
         opened = replace(parameters, aero_closed=parameters.aero_open)
-        self.opened = SlipDragEnvelope(line, w, opened, road)
+        self.opened = SlipDragEnvelope(line, w, opened, road, kerbs)
 
     def evaluate(self, acceleration):
         closed = super().evaluate(acceleration)
@@ -151,7 +180,9 @@ class DrsEnvelope(SlipDragEnvelope):
 
 def track_envelope(track):
     """The planning envelope for the wing states that ``track`` allows."""
-    return partial(DrsEnvelope, track=track) if track.drs_zones else SlipDragEnvelope
+    if track.drs_zones:
+        return partial(DrsEnvelope, track=track)
+    return partial(SlipDragEnvelope, kerbs=track if track.has_kerb_surface else None)
 
 
 @dataclass(frozen=True)
@@ -270,11 +301,15 @@ def solve_profile(
     local=False,
     envelope_type=ForceEnvelope,
     slowing=False,
+    reserve=0.0,
+    cache=None,
 ):
     """Solve on a periodic grid with endpoint and midpoint force envelopes.
 
     ``slowing`` admits speeds that full power cannot hold, as on a steep climb.
     Without it every speed must be sustainable, which historical plans assume.
+    ``reserve`` withholds a share of tyre and drive force at each line sample.
+    A ``cache`` dictionary reuses force tables between calls that differ only in it.
     """
     if slowing and not local:
         raise ValueError("Unsustainable speeds require the speed-local envelope")
@@ -292,15 +327,52 @@ def solve_profile(
         ceiling,
         ceil((ceiling - MIN_PLAN_SPEED_MPS) / speed_step) + 1,
     )
-    envelope = envelope_type(line, speeds[:, None] ** 2, parameters, road)
-    # The acceleration nearest zero that the engine allows at each speed.
-    base = 0.0
-    if slowing:
-        for _ in range(4):
-            spare = envelope.drive * (1 - 1e-6) - envelope.evaluate(base)[3]
-            base = np.minimum(0.0, base + spare / parameters.mass_kg)
-    connected = np.logical_and.accumulate(envelope.feasible(base, limits), axis=0)
-    allowed = connected.sum(axis=0) - 1
+    reserve = np.broadcast_to(reserve, line.station.shape)
+
+    def tables(first):
+        """Highest speed index and acceleration limits for one block of samples."""
+        part = slice(first, first + BLOCK_SAMPLES)
+        key = first, reserve[part].tobytes()
+        if cache is not None and key in cache:
+            return cache[key]
+        block = LineSamples(*(getattr(line, f.name)[part] for f in fields(line)))
+        envelope = envelope_type(block, speeds[:, None] ** 2, parameters, road)
+        envelope.reserve = reserve[part]
+        # The acceleration nearest zero that the engine allows at each speed.
+        base = 0.0
+        if slowing:
+            for _ in range(4):
+                drive = envelope.drive * (1 - 1e-6) * (1 - envelope.reserve)
+                spare = drive - envelope.evaluate(base)[3]
+                base = np.minimum(0.0, base + spare / parameters.mass_kg)
+        connected = np.logical_and.accumulate(envelope.feasible(base, limits), axis=0)
+
+        def acceleration(direction, limit):
+            low = np.zeros(connected.shape)
+            high = np.full(connected.shape, limit)
+            for _ in range(9):
+                trial = (low + high) / 2
+                feasible = (
+                    envelope.feasible(base + direction * trial, limits) & connected
+                )
+                low = np.where(feasible, trial, low)
+                high = np.where(feasible, high, trial)
+            return direction * base + low
+
+        result = (
+            connected.sum(axis=0) - 1,
+            acceleration(1, limits.acceleration_mps2),
+            acceleration(-1, limits.braking_mps2),
+        )
+        if cache is not None:
+            cache[key] = result
+        return result
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        blocks = pool.map(tables, range(0, len(line.station), BLOCK_SAMPLES))
+        allowed, forward, backward = (
+            np.concatenate(parts, axis=-1) for parts in zip(*blocks, strict=True)
+        )
     if np.any(allowed < 0):
         station = line.station[np.flatnonzero(allowed < 0)[0]]
         raise ValueError(f"No supported cornering speed at station {station:.2f} m")
@@ -311,15 +383,8 @@ def solve_profile(
             start, np.minimum(values[..., 1::2], np.roll(start, -1, axis=-1))
         )
 
-    def edge_acceleration(direction, limit):
-        low = np.zeros(connected.shape)
-        high = np.full(connected.shape, limit)
-        for _ in range(9):
-            trial = (low + high) / 2
-            feasible = envelope.feasible(base + direction * trial, limits) & connected
-            low = np.where(feasible, trial, low)
-            high = np.where(feasible, high, trial)
-        edges = edge_minimum(direction * base + low)
+    def edge_acceleration(values):
+        edges = edge_minimum(values)
         # Preserve the historical solver for existing recipes. The local solver
         # checks only the speeds traversed by each edge, including grid knots.
         return edges if local else np.minimum.accumulate(edges, axis=0)
@@ -329,8 +394,8 @@ def solve_profile(
     distance = line.segment_lengths
     w, sweeps = cyclic_speed_squared(
         caps,
-        edge_acceleration(1, limits.acceleration_mps2),
-        edge_acceleration(-1, limits.braking_mps2),
+        edge_acceleration(forward),
+        edge_acceleration(backward),
         speeds,
         distance,
         local=local,
@@ -390,13 +455,20 @@ def profile_report(
         & (np.maximum(acceleration, entry_acceleration) <= limits.acceleration_mps2)
         & (np.minimum(acceleration, entry_acceleration) >= -limits.braking_mps2)
     )
-    front, rear, support, _ = envelope.evaluate(acceleration)
-    front_in, rear_in, support_in, _ = envelope.evaluate(entry_acceleration)
+    front, rear, support, demand = envelope.evaluate(acceleration)
+    front_in, rear_in, support_in, demand_in = envelope.evaluate(entry_acceleration)
     bad = np.flatnonzero(~feasible)
+    excess = np.maximum(
+        np.max((front, rear, front_in, rear_in), axis=0)
+        / limits.tyre_capacity_fraction,
+        np.maximum(demand, demand_in) / envelope.drive,
+    )
     fine_time = float(time[-1])
     return {
         "force_feasible": not len(bad),
         "force_violation_samples": len(bad),
+        "force_violation_stations_m": check_line.station[bad].tolist(),
+        "force_violation_excess": (excess[bad] - 1).tolist(),
         "first_force_violation_station_m": float(check_line.station[bad[0]])
         if len(bad)
         else None,

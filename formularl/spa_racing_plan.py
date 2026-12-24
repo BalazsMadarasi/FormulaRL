@@ -28,6 +28,9 @@ from formularl.spa_speed_profile import (
 )
 
 PLAN_FILES = ("plan.npz", "plan.manifest.json", "trajectory.csv")
+RESERVE_TRIALS = 12
+RESERVE_REACH_M = 6.0
+RESERVE_STEP = 0.001
 
 
 @dataclass(frozen=True)
@@ -274,17 +277,39 @@ def _audited_profile(
     envelope_type=ForceEnvelope,
     slowing=False,
 ):
-    profile = solve_profile(
-        line,
-        parameters,
-        road,
-        limits,
-        ceiling,
-        step,
-        local=local,
-        envelope_type=envelope_type,
-        slowing=slowing,
-    )
+    reserve, cache = np.zeros(len(line.station)), {}
+    period = len(line.station) * line.station[1]
+    for _ in range(RESERVE_TRIALS if slowing else 1):
+        profile = solve_profile(
+            line,
+            parameters,
+            road,
+            limits,
+            ceiling,
+            step,
+            local=local,
+            envelope_type=envelope_type,
+            slowing=slowing,
+            reserve=reserve,
+            cache=cache,
+        )
+        if not slowing:
+            break
+        # A few dense samples exceed the solver's coarser ones by a fraction of a
+        # percent. Hold force back around them instead of slowing the whole lap.
+        stats = profile_report(
+            profile, line, audit_line, parameters, road, limits, envelope_type
+        )
+        if stats["force_feasible"]:
+            stats["peak_local_force_reserve"] = float(reserve.max())
+            stats["local_force_reserve_share"] = float((reserve > 0).mean())
+            return profile, {**stats, "speed_reserve_factor": 1.0}
+        bad = np.array(stats["force_violation_stations_m"])[:, None]
+        excess = np.maximum(stats["force_violation_excess"], 0)[:, None]
+        away = np.abs((line.station - bad + period / 2) % period - period / 2)
+        reserve += np.where(
+            away <= RESERVE_REACH_M, 1.5 * excess + RESERVE_STEP, 0
+        ).max(axis=0)
     for scale in (1.0, 0.998, 0.995, 0.99, 0.98, 0.96):
         candidate = _scaled_profile(profile, line, scale)
         if candidate.speed.min() < MIN_PLAN_SPEED_MPS - 1e-8:

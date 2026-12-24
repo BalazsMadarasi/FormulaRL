@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILE_FILES = {
     "calibrated": "formula_vehicle_calibrated_spa.toml",
     "cornering": "formula_vehicle_spa_cornering.toml",
+    "banked": "formula_vehicle_spa_banked.toml",
     "nominal": "formula_vehicle.toml",
 }
 
@@ -60,7 +61,9 @@ class SACConfig:
 class TrainingConfig:
     algorithm: Literal["ppo", "sac"] = "ppo"
     circuit: Literal["circle", "representative", "spa"] = "circle"
-    vehicle_profile: Literal["calibrated", "cornering", "nominal"] = "calibrated"
+    vehicle_profile: Literal["calibrated", "cornering", "banked", "nominal"] = (
+        "calibrated"
+    )
     timesteps: int = 4_096
     seed: int = 1171
     evaluation_seeds: tuple[int, ...] = (2101, 2102, 2103)
@@ -400,7 +403,13 @@ def make_driving_env(
 
         track = SpaTrack.load(spa_geometry_path(config))
         if config.drs:
-            track.drs_zones = SPA_DRS_ZONES_M
+            # Other circuits list their zones in the manifest.
+            zones = track.manifest.get("drs_zones_m")
+            if zones is None:
+                if "geographic_transform" not in track.manifest:
+                    raise ValueError("This track file does not list DRS zones")
+                zones = SPA_DRS_ZONES_M
+            track.drs_zones = tuple(map(tuple, zones))
     else:
         track = (
             AnalyticalTrack.circle()

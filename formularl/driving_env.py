@@ -234,7 +234,7 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             )
             self.observation_schema = SPA_PLAN_OBSERVATION_SCHEMA
             self.observation_fields = SPA_PLAN_OBSERVATION_FIELDS
-        self.model = BicycleModel(self.parameters)
+        self.model = BicycleModel(self.parameters, getattr(track, "kerb_grip", 1.0))
         self.action_space = spaces.Box(-1, 1, shape=(2,), dtype=np.float32)
         # Exact encoding bounds for trigonometric and actuator features. Other
         # features retain valid out-of-envelope values in terminal observations.
@@ -502,12 +502,10 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             return None
         return self._surface_track.surface(position.frame.station_m, position.lateral_m)
 
-    def _road_at(
-        self, state: VehicleState
-    ) -> tuple[float, float, float, float, float] | None:
+    def _road_at(self, state: VehicleState) -> tuple[float, ...] | None:
         pose = state[:3]
         if pose == self._state[:3]:
-            return None if self._surface is None else self._surface.height_derivatives
+            return None if self._surface is None else self._road_under(self._surface)
         if pose != self._stage_pose:
             self._stage_pose = pose
             self._stage_projection = self._project(state, self._state)
@@ -518,8 +516,15 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
         return (
             None
             if self._stage_surface is None
-            else self._stage_surface.height_derivatives
+            else self._road_under(self._stage_surface)
         )
+
+    def _road_under(self, surface: RoadSurface) -> tuple[float, ...]:
+        """Local height derivatives, followed by any kerb under the wheels."""
+        kerb_at = getattr(self._surface_track, "kerb_at", None)
+        if kerb_at is None:
+            return surface.height_derivatives
+        return surface.height_derivatives + kerb_at(surface.frame, surface.lateral_m)
 
     def step(
         self, action: NDArray[np.float32]

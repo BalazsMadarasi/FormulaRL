@@ -10,6 +10,11 @@ from scipy.spatial import cKDTree
 
 from formularl.spa_track import SpaTrack
 
+KERB_WIDTH_ERROR_M = 0.2
+# Kerbs that rise higher than this could touch the floor of the car. It is an
+# assumption of the order of a Formula 1 ride height, not a measurement.
+KERB_RISE_LIMIT_M = 0.05
+
 
 @dataclass(frozen=True)
 class Footprint:
@@ -19,11 +24,16 @@ class Footprint:
     front_m: float = 2.8
     rear_m: float = 2.8
     paint_margin_m: float = 0.5
+    # How far the body may pass a painted line that has a measured kerb behind it.
+    kerb_use_m: float = 0.0
 
     def __post_init__(self):
         sizes = (self.half_width_m, self.front_m, self.rear_m, self.paint_margin_m)
         if not np.isfinite(sizes).all() or min(sizes) <= 0 or max(sizes[:3]) > 4:
             raise ValueError("Invalid Spa planning footprint or margin")
+        # The centre of the car must stay inside the line.
+        if not 0 <= self.kerb_use_m < self.half_width_m:
+            raise ValueError("Invalid Spa kerb allowance")
 
     def margin(self, evidence):
         if evidence.boundary_conflict or evidence.boundary_source == "nominal":
@@ -31,6 +41,23 @@ class Footprint:
         if evidence.boundary_source == "paint":
             return self.paint_margin_m
         return self.paint_margin_m + 0.5
+
+    def margins(self, track: SpaTrack, station: float) -> tuple[float, float]:
+        """Room the body keeps to the right and left line, negative on a kerb."""
+        evidence = track.evidence(station)
+        margin = self.margin(evidence)
+        if not self.kerb_use_m or margin > self.paint_margin_m:
+            return margin, margin
+        return tuple(
+            -min(self.kerb_use_m, width - KERB_WIDTH_ERROR_M, reach)
+            if width
+            else margin
+            for width, reach in zip(
+                track.kerb_widths(station),
+                track.kerb_reach(station, KERB_RISE_LIMIT_M),
+                strict=True,
+            )
+        )
 
 
 def periodic_basis(station, length, count):
@@ -114,7 +141,7 @@ class StationGrid:
         ).T
         self.limits = np.array([(f.right_limit_m, f.left_limit_m) for f in frame])
         self.margins = np.array(
-            [footprint.margin(track.evidence(float(s))) for s in self.station]
+            [footprint.margins(track, float(s)) for s in self.station]
         )
         self.basis, self.support = periodic_basis(self.station, track.length_m, knots)
 
@@ -155,18 +182,24 @@ class StationGrid:
             self.station, offset, position, *self.geometry(offset, first, second)
         )
 
-    def coefficient_bounds(self, footprint: Footprint):
-        # The nonnegative spline basis sums to one. Restrict every contributing
-        # coefficient to the intersection of its sampled corridor bounds.
+    def corridor(self, footprint: Footprint):
+        """Offsets allowed at each sample by the edges, margins and local chart."""
         erosion = self.margins + footprint.half_width_m + 0.15
-        lower = self.limits[:, 0] + erosion
-        upper = self.limits[:, 1] - erosion
+        lower = self.limits[:, 0] + erosion[:, 0]
+        upper = self.limits[:, 1] - erosion[:, 1]
         # Reserve a positive chart metric in the optimization itself.
         curvature = self.k
         positive = curvature > 0
         negative = curvature < 0
         upper[positive] = np.minimum(upper[positive], 0.8 / curvature[positive])
         lower[negative] = np.maximum(lower[negative], 0.8 / curvature[negative])
+        return lower, upper
+
+    def coefficient_bounds(self, footprint: Footprint):
+        # The nonnegative spline basis sums to one. Restrict every contributing
+        # coefficient to the intersection of its sampled corridor bounds. This is
+        # sufficient but wastes width wherever an edge moves within four knots.
+        lower, upper = self.corridor(footprint)
         count = self.basis[0].shape[1]
         low = np.full(count, -np.inf)
         high = np.full(count, np.inf)
@@ -272,16 +305,16 @@ def geometry_report(grid, line, footprint, *, require_margin=True):
                     projection_errors += 1
                     continue
                 position = projected.position
-                clearance = min(
-                    position.frame.left_limit_m - position.lateral_m,
+                clearances = (
                     position.lateral_m - position.frame.right_limit_m,
+                    position.frame.left_limit_m - position.lateral_m,
                 )
-                footprint_clearance = min(footprint_clearance, clearance)
-                required = max(
-                    grid.margins[i],
-                    footprint.margin(track.evidence(position.frame.station_m)),
-                )
-                margin_clearance = min(margin_clearance, clearance - required)
+                footprint_clearance = min(footprint_clearance, *clearances)
+                there = footprint.margins(track, position.frame.station_m)
+                for clearance, *required in zip(
+                    clearances, grid.margins[i], there, strict=True
+                ):
+                    margin_clearance = min(margin_clearance, clearance - max(required))
     crossing = has_crossing(xy)
     curvature_step = np.roll(line.curvature, -1) - line.curvature
     segment_lengths = line.segment_lengths
@@ -292,7 +325,7 @@ def geometry_report(grid, line, footprint, *, require_margin=True):
             and line.chart_metric.min() > 0
             and segment_lengths.min() > 0
             and cg_clearance.min() > 0
-            and footprint_clearance > 0
+            and footprint_clearance > -footprint.kerb_use_m
             and (margin_clearance >= 0 if require_margin else True)
             and not crossing
             and not projection_errors

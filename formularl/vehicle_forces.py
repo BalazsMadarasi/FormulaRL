@@ -7,8 +7,12 @@ from numbers import Real
 from pathlib import Path
 from typing import Literal, TypeVar
 
+import numpy as np
+
 STANDARD_GRAVITY_M_S2 = 9.80665
 LOAD_TRANSFER_TOLERANCE_N = 1e-5
+# Distance between tyre centres of a 2.0 m wide car, for the cornering load transfer.
+TRACK_WIDTH_M = 1.645
 
 
 def _check_range(
@@ -233,6 +237,21 @@ def normal_loads(
         - (p.cg_height_m / p.wheelbase_m) * ground_fx_n
     )
     return front_n, weight_n + aero.downforce_n - front_n
+
+
+def kerb_effect(kerb, lateral_mps2, normal_mps2, cg_height_m, kerb_grip=1.0):
+    """Lateral push (m/s²) and grip factor of wheels standing on kerbs.
+
+    ``kerb`` holds the outward-rising slopes and covers at the right and left wheels.
+    A slope tilts the support force of the wheels on it. Those wheels carry the load
+    left by steady cornering at ``lateral_mps2`` of tyre force. Works on arrays.
+    """
+    right_slope, left_slope, right_cover, left_cover = kerb
+    shift = cg_height_m / TRACK_WIDTH_M * lateral_mps2 / np.maximum(normal_mps2, 1e-6)
+    right = np.clip(0.5 + shift, 0.0, 1.0)
+    left = 1.0 - right
+    push = normal_mps2 * (right * right_slope - left * left_slope)
+    return push, 1 - (1 - kerb_grip) * (right * right_cover + left * left_cover)
 
 
 def tyre_peak_force(

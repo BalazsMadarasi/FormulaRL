@@ -14,6 +14,7 @@ from formularl.vehicle_forces import (
     aerodynamics,
     contact_forces,
     drive_force,
+    kerb_effect,
 )
 
 DEFAULT_DT_S = 0.01
@@ -22,7 +23,9 @@ MIN_DYNAMIC_SPEED_MPS = 8.0
 ROLLING_TRANSITION_SPEED_MPS = 0.5
 _FORCE_TOLERANCE_N = 1e-6
 Method = Literal["euler", "rk4"]
-HeightDerivatives = tuple[float, float, float, float, float]
+# z_x, z_y, z_xx, z_xy, z_yy. Four values of a kerb under the wheels may follow, as
+# returned by ``SpaTrack.kerb_at``.
+HeightDerivatives = tuple[float, ...]
 _Vector3 = tuple[float, float, float]
 
 
@@ -72,7 +75,7 @@ def surface_motion(
     the actual XY velocity. Heading rate includes the tangent frame's rotation
     due to its changing surface slopes even at fixed horizontal azimuth.
     """
-    zx, zy, zxx, zxy, zyy = derivatives
+    zx, zy, zxx, zxy, zyy = derivatives[:5]
     c, s = cos(state.heading_rad), sin(state.heading_rad)
     p, q = c * zx + s * zy, -s * zx + c * zy
     forward_scale_sq = 1 + p * p
@@ -519,8 +522,8 @@ def _validate_point_state(state: PointMassState, control: Control) -> None:
 class BicycleModel:
     """Nonlinear single-track dynamics with front steering and rear drive."""
 
-    def __init__(self, parameters: VehicleParameters):
-        self.parameters = parameters
+    def __init__(self, parameters: VehicleParameters, kerb_grip: float = 1.0):
+        self.parameters, self.kerb_grip = parameters, kerb_grip
 
     def _validate(self, state: VehicleState, control: Control) -> None:
         limit = self.parameters.max_steering_angle_rad
@@ -555,6 +558,21 @@ class BicycleModel:
         _, lateral_g, _ = gravity
         aligned = abs(lateral_g) <= 1e-14 and v == 0 and r == 0
         straight = aligned and steer == 0
+        if height_derivatives is not None and len(height_derivatives) > 5:
+            aero = aerodynamics(p, road, hypot(u, v), control.drs_open)
+            assert motion is not None
+            normal = gravity[2] + motion.normal_acceleration_mps2
+            normal += aero.downforce_n / p.mass_kg
+            push, grip = kerb_effect(
+                height_derivatives[5:],
+                r * u - lateral_g,
+                normal,
+                p.cg_height_m,
+                self.kerb_grip,
+            )
+            gravity = (gravity[0], lateral_g + float(push), gravity[2])
+            if grip != 1:
+                road = replace(road, grip=road.grip * float(grip))
         parked = u == 0 and v == 0 and r == 0 and not moving
         front_slip = atan2(-front_v, front_u) if u > 0 else 0.0
         rear_slip = atan2(-rear_axle_v, u) if u > 0 else 0.0
