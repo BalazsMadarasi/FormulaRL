@@ -1,0 +1,205 @@
+# Independent qualification for drivers on the fully measured track, spa_v3.npz.
+# Drawn once with NumPy default_rng seed 20261225 before any driver was run on it,
+# with the ranges of spa_limit_independent.toml. Do not tune on it.
+protocol = "spa-measured-independent-v1"
+time_limit_s = 300.0
+
+[[scenario]]
+name = "lap-00"
+seed = 80261001
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-01"
+seed = 80261002
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-02"
+seed = 80261003
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-03"
+seed = 80261004
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-04"
+seed = 80261005
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-05"
+seed = 80261006
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-06"
+seed = 80261007
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-07"
+seed = 80261008
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-08"
+seed = 80261009
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "lap-09"
+seed = 80261010
+options = { randomize = true, randomize_station = true }
+
+[[scenario]]
+name = "section-00"
+seed = 80262001
+options = { start_station_m = 5155.487, speed_mps = 30.997, lateral_offset_m = 0.464, heading_error_rad = 0.0079, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-01"
+seed = 80262002
+options = { start_station_m = 681.172, speed_mps = 29.948, lateral_offset_m = 0.451, heading_error_rad = -0.0186, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-02"
+seed = 80262003
+options = { start_station_m = 593.117, speed_mps = 25.074, lateral_offset_m = -0.062, heading_error_rad = -0.0311, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-03"
+seed = 80262004
+options = { start_station_m = 1837.564, speed_mps = 14.835, lateral_offset_m = 0.414, heading_error_rad = -0.0127, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-04"
+seed = 80262005
+options = { start_station_m = 5882.189, speed_mps = 17.529, lateral_offset_m = 0.507, heading_error_rad = 0.0206, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-05"
+seed = 80262006
+options = { start_station_m = 3104.214, speed_mps = 16.594, lateral_offset_m = -0.230, heading_error_rad = -0.0205, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-06"
+seed = 80262007
+options = { start_station_m = 342.855, speed_mps = 16.238, lateral_offset_m = 0.689, heading_error_rad = 0.0217, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-07"
+seed = 80262008
+options = { start_station_m = 2785.555, speed_mps = 26.620, lateral_offset_m = -0.540, heading_error_rad = -0.0331, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-08"
+seed = 80262009
+options = { start_station_m = 5076.172, speed_mps = 23.152, lateral_offset_m = -0.040, heading_error_rad = 0.0351, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-09"
+seed = 80262010
+options = { start_station_m = 4547.209, speed_mps = 22.722, lateral_offset_m = 0.010, heading_error_rad = 0.0226, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-10"
+seed = 80262011
+options = { start_station_m = 3057.788, speed_mps = 27.667, lateral_offset_m = 0.267, heading_error_rad = 0.0011, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-11"
+seed = 80262012
+options = { start_station_m = 5194.456, speed_mps = 30.690, lateral_offset_m = 0.640, heading_error_rad = 0.0395, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-12"
+seed = 80262013
+options = { start_station_m = 6584.131, speed_mps = 24.378, lateral_offset_m = 0.338, heading_error_rad = -0.0112, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-13"
+seed = 80262014
+options = { start_station_m = 4421.365, speed_mps = 25.161, lateral_offset_m = -0.696, heading_error_rad = -0.0201, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-14"
+seed = 80262015
+options = { start_station_m = 2158.347, speed_mps = 29.894, lateral_offset_m = 0.478, heading_error_rad = -0.0160, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-15"
+seed = 80262016
+options = { start_station_m = 6394.670, speed_mps = 17.838, lateral_offset_m = 0.077, heading_error_rad = -0.0013, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-16"
+seed = 80262017
+options = { start_station_m = 859.777, speed_mps = 25.423, lateral_offset_m = -0.342, heading_error_rad = 0.0036, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-17"
+seed = 80262018
+options = { start_station_m = 4476.464, speed_mps = 15.293, lateral_offset_m = 0.516, heading_error_rad = -0.0224, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-18"
+seed = 80262019
+options = { start_station_m = 4516.369, speed_mps = 15.544, lateral_offset_m = 0.179, heading_error_rad = 0.0119, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-19"
+seed = 80262020
+options = { start_station_m = 711.094, speed_mps = 18.224, lateral_offset_m = -0.136, heading_error_rad = -0.0061, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-20"
+seed = 80262021
+options = { start_station_m = 438.950, speed_mps = 16.914, lateral_offset_m = 0.207, heading_error_rad = -0.0374, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-21"
+seed = 80262022
+options = { start_station_m = 1870.450, speed_mps = 30.645, lateral_offset_m = -0.555, heading_error_rad = 0.0033, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-22"
+seed = 80262023
+options = { start_station_m = 5839.016, speed_mps = 26.296, lateral_offset_m = -0.580, heading_error_rad = -0.0143, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-23"
+seed = 80262024
+options = { start_station_m = 2852.512, speed_mps = 25.782, lateral_offset_m = -0.112, heading_error_rad = -0.0136, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-24"
+seed = 80262025
+options = { start_station_m = 6651.809, speed_mps = 25.972, lateral_offset_m = 0.396, heading_error_rad = -0.0343, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-25"
+seed = 80262026
+options = { start_station_m = 2807.955, speed_mps = 30.205, lateral_offset_m = 0.407, heading_error_rad = -0.0001, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-26"
+seed = 80262027
+options = { start_station_m = 4373.779, speed_mps = 26.134, lateral_offset_m = 0.277, heading_error_rad = -0.0107, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-27"
+seed = 80262028
+options = { start_station_m = 5973.088, speed_mps = 24.523, lateral_offset_m = -0.452, heading_error_rad = 0.0091, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-28"
+seed = 80262029
+options = { start_station_m = 1781.236, speed_mps = 23.184, lateral_offset_m = 0.177, heading_error_rad = -0.0223, section_length_m = 600.0 }
+
+[[scenario]]
+name = "section-29"
+seed = 80262030
+options = { start_station_m = 3342.390, speed_mps = 27.397, lateral_offset_m = 0.303, heading_error_rad = -0.0161, section_length_m = 600.0 }

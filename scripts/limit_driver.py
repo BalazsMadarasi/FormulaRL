@@ -17,7 +17,13 @@ from pathlib import Path
 from formularl.batch_env import BatchDynamics
 from formularl.limit_controller import LimitController
 from formularl.spa_minimum_time import MinimumTimeSettings, minimum_time_plan
-from formularl.training_config import ROOT, load_config, make_driving_env
+from formularl.spa_racing_line import Footprint
+from formularl.training_config import (
+    PROFILE_FILES,
+    ROOT,
+    load_config,
+    make_driving_env,
+)
 from formularl.training_eval import _episode, _summary, load_evaluation_protocol
 
 DEFAULT_CONFIG = ROOT / "configs/training/spa_limit.toml"
@@ -103,6 +109,12 @@ def main() -> None:
     plan = commands.add_parser("plan")
     plan.add_argument("--tyre-fraction", type=float, default=0.95)
     plan.add_argument("--iterations", type=int, default=MinimumTimeSettings.iterations)
+    plan.add_argument(
+        "--kerb-use",
+        type=float,
+        default=0.0,
+        help="How far the tyres may pass a white line onto a measured kerb, in metres",
+    )
     drive = commands.add_parser("evaluate")
     drive.add_argument("--scenarios", type=Path, required=True)
     drive.add_argument("--reference", type=Path, help="evaluation.json to compare")
@@ -111,17 +123,41 @@ def main() -> None:
     learn.add_argument("--iterations", type=int, default=60)
     learn.add_argument("--learning-rate", type=float, default=0.001)
     learn.add_argument("--n-envs", type=int)
+    learn.add_argument("--seed", type=int)
+    learn.add_argument(
+        "--start-speed-max",
+        type=float,
+        help="Fastest training start away from the plan, in m/s. Default: 16.5",
+    )
     learn.add_argument("--device", choices=("cpu", "cuda", "auto"))
+    learn.add_argument(
+        "--circuit",
+        type=Path,
+        nargs=2,
+        action="append",
+        metavar=("GEOMETRY", "PLAN"),
+        help="A further circuit to learn at the same time, may be repeated",
+    )
+    learn.add_argument(
+        "--mirror", action="store_true", help="Also learn every decision reflected"
+    )
+    learn.add_argument("--network", type=int, nargs="+", help="Hidden layer sizes")
     for command in (plan, drive, learn):
         command.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
         command.add_argument("--output-dir", type=Path, required=True)
+        command.add_argument("--vehicle-profile", choices=sorted(PROFILE_FILES))
         command.add_argument("--drs", action="store_true", help="Open the rear wing")
+        command.add_argument("--geometry", type=Path, help="Default: spa_v1.npz")
     for command in (drive, learn):
         command.add_argument("--spa-plan", type=Path)
     args = parser.parse_args()
     config = load_config(args.config)
     if args.drs:
         config = replace(config, drs=True)
+    if args.vehicle_profile:
+        config = replace(config, vehicle_profile=args.vehicle_profile)
+    if args.geometry is not None:
+        config = replace(config, spa_geometry_path=str(args.geometry))
     if args.command == "plan":
         with make_driving_env(
             replace(
@@ -134,6 +170,7 @@ def main() -> None:
                 env.road,
                 args.tyre_fraction,
                 args.output_dir,
+                footprint=Footprint(kerb_use_m=args.kerb_use),
                 settings=MinimumTimeSettings(iterations=args.iterations),
             )
         print(f"Certified flying lap {result.cumulative_time[-1]:.3f} s")
@@ -145,14 +182,22 @@ def main() -> None:
         return
     from formularl.limit_imitation import distill
 
-    overrides = {"n_envs": args.n_envs, "device": args.device}
+    overrides = {"n_envs": args.n_envs, "device": args.device, "seed": args.seed}
+    if args.network:
+        overrides["network_arch"] = tuple(args.network)
     config = replace(
         config,
         output_dir=str(args.output_dir),
         learning_rate=args.learning_rate,
         **{key: value for key, value in overrides.items() if value is not None},
     )
-    result = distill(config, iterations=args.iterations)
+    result = distill(
+        config,
+        iterations=args.iterations,
+        start_speed_max=args.start_speed_max,
+        mirror=args.mirror,
+        circuits=[tuple(map(str, pair)) for pair in args.circuit or []],
+    )
     print(result["checkpoint"])
 
 

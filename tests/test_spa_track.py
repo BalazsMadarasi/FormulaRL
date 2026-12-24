@@ -1,10 +1,12 @@
 """Periodic Spa track numerics on independently specified fixtures."""
 
+import json
 from math import hypot, pi, tan
 
 import numpy as np
 import pytest
 from scipy.interpolate import CubicSpline
+from scipy.spatial import cKDTree
 
 from formularl.spa_controller import SpaController, SpaPlanLimits
 from formularl.spa_racing_line import (
@@ -16,7 +18,9 @@ from formularl.spa_racing_line import (
 )
 from formularl.spa_speed_profile import cyclic_speed_squared
 from formularl.spa_track import DEFAULT_SPA_GEOMETRY, SpaTrack
+from formularl.training_config import TrainingConfig, make_driving_env
 from formularl.vehicle_forces import RoadPlane, VehicleParameters
+from scripts.build_provisional_track import build as build_provisional
 
 
 def _fixture(*, crossing=False):
@@ -227,3 +231,141 @@ def test_generated_spa_provenance_and_conflict():
     assert track.frame(s).left_limit_m > 1.8
     assert 6940 < track.length_m < 6960
     assert manifest["query_accuracy"]["projection_station_error_m_max"] < 5e-6
+
+
+def test_kerbs_widen_only_the_side_that_has_one():
+    track = _fixture()
+    track.kerbs = [
+        {"side": "left", "start_m": 50.0, "stop_m": 80.0, "width_m": 1.0},
+        {"side": "right", "start_m": 70.0, "stop_m": 90.0, "width_m": 0.4},
+    ]
+    at = track.simulation_station
+    assert track.kerb_widths(at(60.0)) == (0.0, 1.0)
+    assert track.kerb_widths(at(75.0)) == (0.4, 1.0)
+    assert track.kerb_widths(at(95.0)) == (0.0, 0.0)
+    kerbs = Footprint(kerb_use_m=0.6)
+    # The planner may pass the line by its allowance, and never by more than the
+    # kerb is wide after allowing for the error of the photograph.
+    assert kerbs.margins(track, at(60.0)) == (0.5, -0.6)
+    assert kerbs.margins(track, at(75.0)) == pytest.approx((-0.2, -0.6))
+    assert kerbs.margins(track, at(95.0)) == (0.5, 0.5)
+    assert Footprint().margins(track, at(60.0)) == (0.5, 0.5)
+    with pytest.raises(ValueError, match="kerb"):
+        Footprint(kerb_use_m=1.0)
+    # Edges that were not read from paint keep their larger margin.
+    track._evidence_codes = np.array([[2, 0, 1]], dtype=np.uint8)
+    assert kerbs.margins(track, at(60.0)) == (1.0, 1.0)
+
+
+def test_provisional_track_recovers_a_path_from_sparse_laps(tmp_path):
+    rng = np.random.default_rng(4)
+    laps = []
+    for _ in range(8):
+        angle = np.sort(rng.uniform(0, 2 * pi, 200))
+        clean = np.c_[300 * np.cos(angle), 180 * np.sin(angle), 5 * np.sin(angle)]
+        laps.append(clean + rng.normal(0, 0.05, clean.shape))
+    output = tmp_path / "ellipse.npz"
+    build_provisional(laps, 6.0, output, "synthetic")
+    track = SpaTrack.load(output)
+    points = np.array(
+        [track.surface(s).position for s in np.linspace(0, track.length_m, 300)]
+    )
+    assert np.abs(np.hypot(points[:, 0] / 300, points[:, 1] / 180) - 1).max() < 2e-3
+    np.testing.assert_allclose(points[:, 2], points[:, 1] / 36, atol=0.15)
+    # The edges are assumptions, and planning keeps its largest margin from them.
+    assert Footprint().margins(track, 10.0) == (1.5, 1.5)
+    with pytest.raises(FileExistsError):
+        build_provisional(laps, 6.0, output, "synthetic")
+    # The zones of Spa must not open the wing on a track file without its own.
+    config = TrainingConfig(circuit="spa", drs=True, spa_geometry_path=str(output))
+    assert make_driving_env(config).track.drs_zones == ()
+    manifest = output.with_suffix(".manifest.json")
+    content = json.loads(manifest.read_text(encoding="utf-8"))
+    del content["drs_zones_m"]
+    manifest.write_text(json.dumps(content), encoding="utf-8")
+    with pytest.raises(ValueError, match="DRS zones"):
+        make_driving_env(config)
+
+
+def test_published_road_and_open_wing_place_edges_and_zones(tmp_path):
+    rng = np.random.default_rng(5)
+    laps, wings = [], []
+    for _ in range(8):
+        angle = np.sort(rng.uniform(0, 2 * pi, 300))
+        # An egg, so that only one placement of the published road fits.
+        radius = 250 + 60 * np.cos(angle) + 25 * np.sin(2 * angle)
+        laps.append(np.c_[radius * np.cos(angle), radius * np.sin(angle), 0 * angle])
+        wings.append(((angle > 1) & (angle < 2)).astype(float))
+    angle = np.linspace(0, 2 * pi, 400, endpoint=False)
+    radius = 250 + 60 * np.cos(angle) + 25 * np.sin(2 * angle)
+    centre = np.c_[radius * np.cos(angle), radius * np.sin(angle)]
+    centre += rng.normal(0, 0.1, centre.shape)  # kinks between its points
+    turn = np.array([[np.cos(0.7), np.sin(0.7)], [-np.sin(0.7), np.cos(0.7)]])
+    table = np.c_[centre @ turn + (900, -400), np.full(400, 5.0), np.full(400, 7.0)]
+    edges, output = tmp_path / "edges.csv", tmp_path / "egg.npz"
+    np.savetxt(edges, table, delimiter=",")
+    build_provisional(laps, 6.0, output, "synthetic", edges=edges, wings=wings)
+    track = SpaTrack.load(output)
+    frames = [track.frame(s) for s in np.linspace(0, track.length_m, 200)]
+    # Columns three and four of the published table are right and left widths.
+    # The smooth reference may leave the centreline, but the edges must not move.
+    dense = np.linspace(0, 2 * pi, 20000)
+    radius = 250 + 60 * np.cos(dense) + 25 * np.sin(2 * dense)
+    middle = np.c_[radius * np.cos(dense), radius * np.sin(dense)]
+    for name, width in (("left_limit_m", 7.0), ("right_limit_m", 5.0)):
+        edge = [
+            track.surface(f.station_m, getattr(f, name)).position[:2] for f in frames
+        ]
+        away = [np.linalg.norm(middle - point, axis=1).min() for point in edge]
+        np.testing.assert_allclose(away, width, atol=0.25)
+    assert max(abs(f.curvature_inv_m) for f in frames) < 0.02
+    ((start, stop),) = track.manifest["drs_zones_m"]
+    ends = [track.surface(s).position[:2] for s in (start, stop)]
+    assert [np.arctan2(y, x) for x, y in ends] == pytest.approx([1, 2], abs=0.05)
+
+
+def test_elevation_raster_gives_height_and_crossfall(tmp_path):
+    rasterio = pytest.importorskip("rasterio")
+    pyproj = pytest.importorskip("pyproj")
+    angle = np.linspace(0, 2 * pi, 800, endpoint=False)
+    radius = 150 + 35 * np.cos(angle) + 15 * np.sin(2 * angle)
+    centre = np.c_[radius * np.cos(angle), radius * np.sin(angle)]
+    # The map holds the same circuit, turned and moved.
+    turn = np.array([[np.cos(1.1), np.sin(1.1)], [-np.sin(1.1), np.cos(1.1)]])
+    placed = centre @ turn + (467500, 241900)
+    to_degrees = pyproj.Transformer.from_crs("EPSG:27700", "EPSG:4326", always_xy=True)
+    lon, lat = to_degrees.transform(*np.vstack((placed, placed[:1])).T)
+    way = [{"lon": a, "lat": b} for a, b in zip(lon, lat)]
+    osm = tmp_path / "osm.json"
+    osm.write_text(json.dumps({"elements": [{"geometry": way}]}))
+    # One metre cells on a 2% hillside, 3% lower towards the inside of the lap.
+    x, y = np.meshgrid(np.arange(467250.5, 467750), np.arange(242149.5, 241650, -1))
+    cells = np.c_[x.ravel(), y.ravel()]
+    nearest = cKDTree(placed).query(cells)[1]
+    inward = np.roll(placed, -1, 0) - np.roll(placed, 1, 0)
+    inward = inward[:, ::-1] * [-1, 1] / np.linalg.norm(inward, axis=1)[:, None]
+    lateral = np.sum((cells - placed[nearest]) * inward[nearest], axis=1)
+    height = 0.02 * (placed[nearest, 0] - 467500) - 0.03 * lateral
+    raster = tmp_path / "height.tif"
+    with rasterio.open(
+        raster,
+        "w",
+        driver="GTiff",
+        width=x.shape[1],
+        height=x.shape[0],
+        count=1,
+        dtype="float32",
+        crs="EPSG:27700",
+        transform=rasterio.transform.from_origin(467250, 242150, 1, 1),
+    ) as file:
+        file.write(height.reshape(x.shape).astype("float32"), 1)
+    output, edges = tmp_path / "hill.npz", tmp_path / "edges.csv"
+    np.savetxt(edges, np.c_[centre, np.full((800, 2), 6.0)], delimiter=",")
+    build_provisional(None, 6.0, output, "x", edges=edges, dtm=[raster], osm=osm)
+    track = SpaTrack.load(output)
+    surfaces = [track.surface(s) for s in np.linspace(0, track.length_m, 100)]
+    bank = [surface.crossfall_slope for surface in surfaces]
+    np.testing.assert_allclose(bank, -0.03, atol=0.006)
+    across = np.array([s.position[:2] for s in surfaces]) @ turn[:, 0]
+    z = np.array([s.position[2] for s in surfaces])
+    np.testing.assert_allclose(z - z.mean(), 0.02 * (across - across.mean()), atol=0.15)

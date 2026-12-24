@@ -8,26 +8,52 @@ import numpy as np
 import pytest
 from scipy.interpolate import CubicSpline
 
-from formularl.batch_env import OUTCOMES, BatchSpaEnv
+from formularl.batch_env import OUTCOMES, BatchDynamics, BatchSpaEnv
 from formularl.driving_env import FormulaDrivingEnv
 from formularl.limit_controller import LimitController
+from formularl.limit_imitation import Fleet, mirror_map
 from formularl.spa_minimum_time import (
     MinimumTimeSettings,
     envelope_limits,
+    footprint_residuals,
     minimum_time_plan,
 )
-from formularl.spa_racing_line import Footprint, StationGrid
+from formularl.spa_racing_line import Footprint, StationGrid, geometry_report
+from formularl.spa_racing_plan import RacingPlan
 from formularl.spa_speed_profile import profile_report, solve_profile, track_envelope
 from formularl.spa_track import SpaTrack
 from formularl.training import run_metadata
 from formularl.training_config import PROFILE_FILES, TrainingConfig, profile_path
+from formularl.vehicle_dynamics import Control, VehicleState
 from formularl.vehicle_forces import VehicleParameters
+from scripts.build_provisional_track import build as build_provisional
+
+KERBS = {
+    "kerb_rise_offsets_m": [0.0, 0.25, 0.5, 0.75, 1.0],
+    "kerbs": [
+        {
+            "side": side,
+            "start_m": start,
+            "stop_m": start + 260.0,
+            "width_m": 1.0,
+            "rise_m": rise,
+        }
+        for side, start, rise in (
+            ("left", 40.0, [0.0, 0.02, 0.04, 0.06, 0.08]),
+            ("right", 300.0, [0.0, 0.0, 0.01, 0.0, -0.01]),
+            ("left", 640.0, [0.0, 0.01, 0.02, 0.02, 0.02]),
+        )
+    ],
+}
 
 
 @pytest.fixture(
-    scope="module", params=[(), ((0.15, 0.35), (0.95, 0.03))], ids=["closed", "drs"]
+    scope="module",
+    params=[((), False), (((0.15, 0.35), (0.95, 0.03)), False), ((), True)],
+    ids=["closed", "drs", "banked-kerbs"],
 )
 def track(request):
+    zones, banked = request.param
     angle = np.linspace(0, 2 * pi, 4001)
     x, y = 260 * np.cos(angle), 110 * np.sin(angle)
     arc = np.r_[0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
@@ -37,6 +63,8 @@ def track(request):
         260 * np.cos(angle), 110 * np.sin(angle), 3 * np.sin(angle) + np.cos(3 * angle)
     ]
     profiles = np.c_[6 + np.cos(angle), -6 + 0.5 * np.sin(angle), 0 * angle]
+    if banked:
+        profiles[:, 2] = -0.04 + 0.02 * np.cos(2 * angle)
     positions[-1], profiles[-1] = positions[0], profiles[0]
     coefficients = CubicSpline(station, positions, bc_type="periodic").c
     track = SpaTrack(
@@ -57,12 +85,12 @@ def track(request):
             "reference_3d_length_m": station[-1],
             "max_projection_curvature_inv_m": 0.03,
             "min_centerline_station_metric": 0.9,
+            **(KERBS if banked else {}),
         },
-        historical_bank=False,
+        historical_bank=banked,
     )
     track.drs_zones = tuple(
-        (opens * track.length_m, closes * track.length_m)
-        for opens, closes in request.param
+        (opens * track.length_m, closes * track.length_m) for opens, closes in zones
     )
     return track
 
@@ -197,6 +225,47 @@ def test_plans_may_climb_faster_than_the_engine_can_hold(track):
     assert max(report["peak_front_utilization"], report["peak_rear_utilization"]) < 0.91
 
 
+def test_force_reserve_acts_locally_and_reuses_unchanged_tables(track):
+    env = FormulaDrivingEnv(track)
+    line = StationGrid(track, 600, 40, Footprint()).line(np.zeros(40))
+
+    def solve(**options):
+        return solve_profile(
+            line,
+            env.parameters,
+            env.road,
+            envelope_limits(0.9),
+            None,
+            0.5,
+            local=True,
+            envelope_type=track_envelope(track),
+            slowing=True,
+            **options,
+        )
+
+    plain, cache = solve(), {}
+    np.testing.assert_array_equal(solve(cache=cache).speed, plain.speed)
+    slowest = 2 * int(np.argmin(plain.speed))
+    reserve = np.zeros(len(line.station))
+    reserve[np.arange(slowest - 2, slowest + 3) % len(reserve)] = 0.2
+    held = solve(reserve=reserve, cache=cache)
+    np.testing.assert_array_equal(solve(reserve=reserve).speed, held.speed)
+    assert held.speed[slowest // 2] < plain.speed[slowest // 2]
+    assert (held.speed <= plain.speed + 1e-9).all()
+    assert held.speed.max() == pytest.approx(plain.speed.max(), abs=0.5)
+
+
+def test_fast_footprint_check_agrees_with_the_audit(track):
+    env = FormulaDrivingEnv(track)
+    dynamics = BatchSpaEnv(track, env.parameters, env.road, 1).dynamics
+    footprint = Footprint()
+    grid = StationGrid(track, 600, 40, footprint)
+    line = grid.line(2 * np.sin(np.arange(40)))
+    rooms = footprint_residuals(grid, line, footprint, dynamics)
+    audit = geometry_report(grid, line, footprint)["min_footprint_margin_residual_m"]
+    assert min(room.min() for room in rooms) == pytest.approx(audit, abs=1e-3)
+
+
 def test_limit_controller_drives_the_optimized_plan(track, plan):
     history = plan.metadata["merit_history_s"]
     assert history[-1] < history[0]
@@ -246,3 +315,148 @@ def test_every_vehicle_profile_loads_and_is_fingerprinted():
     for profile, filename in PROFILE_FILES.items():
         VehicleParameters.load(profile_path(profile))
         assert f"configs/{filename}" in hashes
+
+
+def test_controller_lifts_only_when_drifting_towards_an_edge(track, plan):
+    env = FormulaDrivingEnv(track)
+    dynamics = BatchSpaEnv(track, env.parameters, env.road, 1, plan=plan).dynamics
+    driver = LimitController(dynamics, plan)
+    # Three cars at planned speed halfway to the left edge: leaving the line,
+    # returning to it, and one on the line.
+    station = np.full(3, 300.0)
+    x, y, heading = driver._pose(station)
+    offset = driver._line(station)[0]
+    room = driver.room[int(300.0 / driver.spacing), 0]
+    side = np.array([0.5, 0.5, 0.0]) * room
+    angle = np.array([0.05, -0.05, 0.0])
+    x, y = x - np.sin(heading) * side, y + np.cos(heading) * side
+    speed = np.sqrt(np.interp(station, plan.station, plan.speed_squared))
+    zero = np.zeros(3)
+    state = np.stack((x, y, heading + angle, speed, zero, zero, zero))
+    point = dynamics.project(x, y, station)
+    np.testing.assert_allclose(point.lateral - offset, side, atol=0.05)
+    risk = driver._drift_risk(state, point)
+    assert risk[0] > 0.5 and not risk[1:].any()
+    pedal = driver.act(state, point)[:, 1]
+    assert pedal[0] < min(pedal[1:]) - 0.2
+
+
+@pytest.mark.parametrize("kerb_grip", [1.0, 0.7])
+def test_kerb_forces_agree_and_follow_the_loaded_wheel(track, kerb_grip):
+    if not track.has_kerb_surface:
+        pytest.skip("Needs a track with kerb heights")
+    track = copy(track)
+    track.kerb_grip = kerb_grip
+    env = FormulaDrivingEnv(track)
+    dynamics = BatchDynamics(track, env.parameters, env.road)
+    station = 160.0
+    frame = track.frame(station)
+    speed, heading = 40.0, np.arctan2(frame.tangent_y, frame.tangent_x)
+    lateral_rate = {}
+    for beyond in (-0.1, 0.5):
+        lateral = frame.left_limit_m - 1.0 + beyond
+        surface = track.surface(station, lateral)
+        road = surface.height_derivatives + track.kerb_at(surface.frame, lateral)
+        assert len(road) == (9 if beyond > 0 else 5)
+        for turn in (-0.4, 0.4):
+            state = VehicleState(
+                *surface.position[:2], heading, speed, 0.1, turn, 0.02 * turn
+            )
+            rates, _ = env.model.evaluate(
+                state, Control(throttle=0.3), env.road, height_derivatives=road
+            )
+            point = dynamics.project(
+                *(np.array([value]) for value in (*state[:2], station))
+            )
+            batch, _ = dynamics.rates(
+                np.array(state)[:, None],
+                np.array([0.3]),
+                point.height,
+                np.array([False]),
+            )
+            np.testing.assert_allclose(batch[:6, 0], rates[:6], atol=1e-9)
+            lateral_rate[beyond, turn] = rates.v_mps
+    # A left kerb that rises outward pushes to the right, and more so in a right
+    # turn, when the left wheels carry the load.
+    push = [lateral_rate[0.5, turn] - lateral_rate[-0.1, turn] for turn in (-0.4, 0.4)]
+    if kerb_grip == 1:
+        assert push[0] < 2 * push[1] < 0
+
+
+def test_plans_avoid_the_high_part_of_a_kerb(track):
+    if not track.has_kerb_surface:
+        pytest.skip("Needs a track with kerb heights")
+    footprint = Footprint(kerb_use_m=0.7)
+    # The first kerb reaches the 5 cm limit 0.625 m out, the flat one never does.
+    assert footprint.margins(track, 160.0)[1] == pytest.approx(-0.625)
+    assert footprint.margins(track, 420.0)[0] == pytest.approx(-0.7)
+
+
+def test_fleet_steps_and_labels_every_circuit_like_its_own_environment(track, plan):
+    env = FormulaDrivingEnv(track)
+
+    def cars(count, seed):
+        batch = BatchSpaEnv(track, env.parameters, env.road, count, plan=plan)
+        batch.seed(seed)
+        return batch
+
+    alone = cars(5, 1)
+    driver = LimitController(alone.dynamics, plan)
+    fleet = Fleet([cars(3, 0), cars(5, 1)])
+    np.testing.assert_array_equal(fleet.reset()[3:], alone.reset())
+    for _ in range(4):
+        labels = fleet.labels()
+        np.testing.assert_array_equal(labels[3:], driver.act(alone.state, alone.point))
+        observation, done, infos = fleet.step(labels)
+        expected, *_ = alone.step(labels[3:])
+        np.testing.assert_array_equal(observation[3:], expected)
+    assert len(done) == len(infos) == 8
+
+
+def test_mirror_map_matches_a_reflected_circuit(tmp_path):
+    angle = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+    radius = 200 + 50 * np.cos(angle) + 25 * np.sin(2 * angle)
+    x, y = radius * np.cos(angle), radius * np.sin(angle)
+    cars, station = [], np.linspace(20, 1100, 30)
+    rng = np.random.default_rng(2)
+    lateral, heading = rng.uniform(-1.5, 1.5, 30), rng.uniform(-0.05, 0.05, 30)
+    motion = rng.uniform(-1, 1, (3, 30)) * [[1.0], [0.3], [0.05]]
+    for side in (1, -1):
+        # Columns three and four hold the right and the left width.
+        widths = np.tile((6.0, 8.0)[::side], (400, 1))
+        edges, output = tmp_path / f"{side}.csv", tmp_path / f"{side}.npz"
+        np.savetxt(edges, np.c_[x, side * y, widths], delimiter=",")
+        build_provisional(None, 6.0, output, "synthetic", edges=edges)
+        track = SpaTrack.load(output)
+        env = FormulaDrivingEnv(track)
+        s = np.linspace(0, track.length_m, 600)
+        offset = side * np.sin(2 * np.pi * s / track.length_m)
+        profile = np.full(len(s), 900.0) + 100 * np.cos(2 * np.pi * s / track.length_m)
+        frames = [track.frame(v) for v in s[:-1]]
+        course = np.unwrap([np.arctan2(f.tangent_y, f.tangent_x) for f in frames])
+        bend = np.array([f.curvature_inv_m for f in frames])
+        batch = BatchSpaEnv(
+            track,
+            env.parameters,
+            env.road,
+            30,
+            plan=RacingPlan(
+                s,
+                offset,
+                np.r_[course, course[0] + 2 * np.pi * side],
+                np.r_[bend, bend[0]],
+                profile,
+                np.linspace(0, 40, len(s)),
+                {},
+                np.full(len(s) - 1, 2.0),
+            ),
+        )
+        batch.reset()
+        batch.place(
+            np.arange(30), station, side * lateral, side * heading, np.full(30, 30.0)
+        )
+        batch.state[4:] = side * motion
+        cars.append(batch.observe())
+    order, signs = mirror_map()
+    np.testing.assert_allclose(cars[0][:, order] * signs, cars[1], atol=2e-3)
+    np.testing.assert_array_equal(order[order], np.arange(len(order)))

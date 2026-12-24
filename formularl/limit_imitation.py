@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 from formularl.batch_env import OUTCOMES, BatchSpaEnv
-from formularl.driving_env import SPA_OBSERVATION_FIELDS
+from formularl.driving_env import SPA_OBSERVATION_FIELDS, SPA_PLAN_OBSERVATION_FIELDS
 from formularl.limit_controller import LimitController
 from formularl.training import (
     _json_write,
@@ -34,6 +34,65 @@ STD_FLOOR = 0.02
 ACTION_SCALE = (0.02, 0.15)
 
 
+def mirror_map() -> tuple[np.ndarray, np.ndarray]:
+    """Column order and signs that turn an observation into its left-right mirror."""
+    odd = (
+        "lateral_speed",
+        "yaw_rate",
+        "steering",
+        "lateral_offset",
+        "heading_error_sin",
+        "curvature_",
+        "crossfall_slope",
+        "left_limit",
+        "right_limit",
+        "plan_offset",
+        "line_lateral_error",
+        "line_heading_error_sin",
+        "plan_curvature",
+        "plan_heading_delta_sin",
+    )
+    fields, order, signs = SPA_PLAN_OBSERVATION_FIELDS, [], []
+    for name in fields:
+        other = name.replace("left_", "right_")
+        if other == name:
+            other = name.replace("right_", "left_")
+        order.append(fields.index(other))
+        signs.append(-1.0 if name.startswith(odd) else 1.0)
+    return np.array(order), np.array(signs, dtype=np.float32)
+
+
+class Fleet:
+    """Cars on one or more circuits, each labelled by the controller for its plan."""
+
+    def __init__(self, envs: list[BatchSpaEnv]):
+        self.envs = envs
+        self.controllers = [LimitController(env.dynamics, env.plan) for env in envs]
+        ends = np.cumsum([env.num_envs for env in envs])
+        self.count = int(ends[-1])
+        self.parts = [
+            slice(end - env.num_envs, end) for env, end in zip(envs, ends, strict=True)
+        ]
+
+    def reset(self) -> np.ndarray:
+        return np.concatenate([env.reset() for env in self.envs])
+
+    def labels(self) -> np.ndarray:
+        return np.concatenate(
+            [c.act(e.state, e.point) for c, e in zip(self.controllers, self.envs)]
+        )
+
+    def step(self, actions: np.ndarray):
+        done, infos, observations = [], [], []
+        for env, part in zip(self.envs, self.parts):
+            env.step_async(actions[part])
+            observation, _, ended, info = env.step_wait()
+            observations.append(observation)
+            done.append(ended)
+            infos += info
+        return np.concatenate(observations), np.concatenate(done), infos
+
+
 def distill(
     config: TrainingConfig,
     *,
@@ -43,8 +102,18 @@ def distill(
     batch_size: int = 4096,
     warmup: int = 6,
     capacity: int = 4_000_000,
+    start_speed_max: float | None = None,
+    circuits: list[tuple[str, str]] | None = None,
+    mirror: bool = False,
 ) -> dict:
-    """Fit the PPO actor and write a bundle usable for evaluation and fine-tuning."""
+    """Fit the PPO actor and write a bundle usable for evaluation and fine-tuning.
+
+    ``start_speed_max`` widens the starts away from the plan, so that the learner
+    also sees cars that arrive at a corner too fast or far from the racing line.
+    ``circuits`` adds geometry and plan files, each driven by ``config.n_envs`` cars.
+    ``mirror`` also learns every decision reflected, since car and rules are symmetric
+    but a circuit may have its tight corners on one side only.
+    """
     if (
         config.vec_env != "batch"
         or config.spa_plan_path is None
@@ -70,23 +139,44 @@ def distill(
     vector.norm_reward = False
     model = make_model(config, vector)
     policy = model.policy
-    controller = LimitController(env.dynamics, env.plan)
+    fleet = Fleet(
+        [env]
+        + [
+            make_vec_env(
+                replace(config, spa_geometry_path=track, spa_plan_path=plan)
+            ).venv
+            for track, plan in circuits or []
+        ]
+    )
+    if start_speed_max is not None:
+        for member in fleet.envs:
+            member.start_speeds = (member.start_speeds[0], start_speed_max)
     rng = np.random.default_rng(config.seed)
     metadata["limit_imitation"] = {
         "teacher": "formularl.limit_controller.LimitController",
-        "teacher_tyre_fraction": controller.fraction,
+        "teacher_tyre_fraction": fleet.controllers[0].fraction,
+        "circuits": [
+            {
+                "geometry_sha256": member.track.geometry_sha256,
+                "plan": member.plan.metadata["plan_sha256"],
+            }
+            for member in fleet.envs
+        ],
         "iterations": iterations,
         "steps": steps,
         "updates": updates,
         "batch_size": batch_size,
         "warmup": warmup,
+        "start_speeds_mps": env.start_speeds,
+        "mirror": mirror,
     }
 
-    count, width = env.num_envs, env.observation_space.shape[0]
+    count, width = fleet.count, env.observation_space.shape[0]
     capacity = min(capacity, iterations * steps * count)
     inputs = torch.empty((capacity, width), dtype=torch.float32)
     labels = torch.empty((capacity, 2), dtype=torch.float32)
     filled = written = 0
+    order, signs = mirror_map()
     total = iterations * updates
     scale = torch.tensor(ACTION_SCALE, device=device)
     with torch.no_grad():
@@ -97,7 +187,7 @@ def distill(
     ]
     optimizer = torch.optim.Adam(actor, lr=config.learning_rate)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, total, 1e-5)
-    observation = env.reset()
+    observation = fleet.reset()
     held = np.zeros((count, 2))
     history, started = [], perf_counter()
     for iteration in range(iterations):
@@ -108,7 +198,7 @@ def distill(
         noisy = ~driving & (rng.random(count) < 0.7)
         raw, target, outcomes = [], [], []
         for step in range(steps):
-            label = controller.act(env.state, env.point)
+            label = fleet.labels()
             raw.append(observation)
             target.append(label)
             action = label.astype(np.float64)
@@ -123,8 +213,7 @@ def distill(
             if step % 6 == 0:
                 # Held disturbances push the expert off its own trajectory.
                 held = rng.normal(0, (0.06, 0.25), (count, 2)) * noisy[:, None]
-            env.step_async(action + held)
-            observation, _, done, infos = env.step_wait()
+            observation, done, infos = fleet.step(action + held)
             outcomes += [
                 (driving[i], infos[i]["outcome"] == OUTCOMES[1])
                 for i in np.flatnonzero(done)
@@ -132,6 +221,8 @@ def distill(
         raw, target = np.concatenate(raw), np.concatenate(target)
         if iteration < warmup:
             vector.obs_rms.update(raw)
+            if mirror:
+                vector.obs_rms.update(raw[:, order] * signs)
             vector.obs_rms.var = np.maximum(vector.obs_rms.var, STD_FLOOR**2)
         where = (written + np.arange(len(raw))) % capacity
         inputs[where], labels[where] = torch.from_numpy(raw), torch.from_numpy(target)
@@ -147,13 +238,16 @@ def distill(
         losses = 0.0
         for _ in range(updates):
             pick = torch.randint(filled, (batch_size,))
-            x = ((inputs[pick].to(device) - mean) / std).clamp(
+            seen, wanted = inputs[pick], labels[pick]
+            if mirror:
+                half = batch_size // 2
+                seen[:half] = seen[:half][:, order] * signs
+                wanted[:half, 0] *= -1
+            x = ((seen.to(device) - mean) / std).clamp(
                 -vector.clip_obs, vector.clip_obs
             )
             x[:, MASKED] = 0
-            error = (
-                policy.get_distribution(x).mode() - labels[pick].to(device)
-            ) / scale
+            error = (policy.get_distribution(x).mode() - wanted.to(device)) / scale
             loss = torch.nn.functional.smooth_l1_loss(error, torch.zeros_like(error))
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
