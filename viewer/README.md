@@ -41,7 +41,7 @@ Pick a camera at the bottom of the screen: Chase, Onboard, Trackside or Helicopt
 - Trees are scanned models baked into images from eight sides and two elevations, with normals so that they react to the sun. They cast and receive shadows.
 - The image passes add contact shading, camera and vehicle motion blur, light bloom and an AgX film curve.
 
-Colours, car livery, weather, crowd, buildings and tree species are illustrative. None of it reaches the simulation.
+The car has the wheelbase, width and tyre sizes of a 2025 Formula 1 car, but its bodywork is a generic design. Colours, car livery, weather, crowd, buildings and tree species are illustrative. None of it reaches the simulation.
 
 ## Geometry and terrain
 

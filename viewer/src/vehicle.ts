@@ -6,7 +6,10 @@ type Flat = [number, number];
 type Section = [z: number, x: number, y: number, halfWidth: number, halfHeight: number];
 type Station = [z: number, outline: Flat[]];
 const black = '#0c0d0f', graphite = '#191b1e', recess = '#040506';
-const navy = '#07193f', ivory = '#e8ede7', orange = '#f0531c';
+// Dimensions of a 2025 Formula 1 car, in metres from the centre of gravity.
+const axles = { front: -1.944, rear: 1.656 };
+export const wheelRadius = 0.36;
+const navy = '#0a2358', ivory = '#e8ede7', orange = '#f0531c';
 
 // Monotone cubic through unevenly spaced stations: feature lines stay smooth
 // without the overshoot of an ordinary spline.
@@ -205,52 +208,60 @@ function painted(width: number, height: number, draw: (ctx: CanvasRenderingConte
 }
 
 // One sheet of artwork for the whole car, projected from both sides and from
-// above: 5 m long from z = -2.6, 1.25 m high, 2 m wide.
-const scale = 2048 / 5;
+// above. The shader repeats this layout: flanks in the top half, plan below.
+const sheetStart = -3.05, sheetLength = 5.8, sheetPixels = 4096;
 function livery() {
-  return painted(2048, 2048, ctx => {
+  const scale = sheetPixels / sheetLength, flank = sheetPixels / 4;
+  return painted(sheetPixels, sheetPixels, ctx => {
     ctx.fillStyle = navy;
-    ctx.fillRect(0, 0, 2048, 2048);
-    const seams = [-1.66, -0.74, 0.62, 1.22];
+    ctx.fillRect(0, 0, sheetPixels, sheetPixels);
+    const seams = [-1.98, -0.8, 0.7, 1.36];
     function polygon(color: string, points: number[][]) {
       ctx.fillStyle = color;
       ctx.beginPath();
       for (const [x, y] of points) ctx.lineTo(x, y);
       ctx.fill();
     }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     for (const side of [0, 1]) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, side * 512, 2048, 512);
+      ctx.rect(0, side * flank, sheetPixels, flank);
       ctx.clip();
       // Both flanks are drawn as seen from outside, so lettering reads normally.
-      const at = (z: number, y: number) => [side ? (2.4 - z) * scale : (z + 2.6) * scale, side * 512 + 512 - y * scale];
+      const at = (z: number, y: number) =>
+        [(side ? sheetStart + sheetLength - z : z - sheetStart) * scale, (side + 1) * flank - y * scale];
       const band = (color: string, points: number[][]) => polygon(color, points.map(([z, y]) => at(z, y)));
-      band(orange, [[-2.6, 0], [-2.34, 0], [-2.34, 1.25], [-2.6, 1.25]]);
-      band(ivory, [[-2.32, 0], [-2.305, 0], [-2.305, 1.25], [-2.32, 1.25]]);
-      // A blade of colour rises along the sidepod towards the tail.
-      band(orange, [[-0.62, 0.30], [-0.2, 0.31], [0.55, 0.37], [1.3, 0.5], [1.7, 0.62], [1.2, 0.44], [0.55, 0.29], [0.1, 0.16], [-0.62, 0.1]]);
-      band(ivory, [[-0.62, 0.322], [-0.2, 0.332], [0.55, 0.392], [1.3, 0.522], [1.7, 0.64], [1.3, 0.51], [0.55, 0.38], [-0.2, 0.32], [-0.62, 0.31]]);
-      band('#0b0c0e', [[-0.62, 0], [1.7, 0], [1.2, 0.33], [0.55, 0.22], [0.1, 0.13], [-0.62, 0.13]]);
+      band(orange, [[-3.05, 0], [-2.62, 0], [-2.78, 1.4], [-3.05, 1.4]]);
+      band(ivory, [[-2.6, 0], [-2.575, 0], [-2.735, 1.4], [-2.76, 1.4]]);
+      // Slashes sweep up over the engine cover and thin out forwards.
+      for (const [z, width] of [[0.62, .012], [0.68, .022], [0.75, .04], [0.85, .07]]) {
+        band(orange, [[z, .3], [z + width, .3], [z + .62 + width, 1.2], [z + .62, 1.2]]);
+      }
+      band(orange, [[1.0, .3], [2.0, .3], [2.0, 1.2], [1.62, 1.2]]);
+      band(ivory, [[1.0, .3], [1.018, .3], [1.638, 1.2], [1.62, 1.2]]);
+      // The undercut and the lower chassis stay in bare black.
+      band('#08090b', [[-2.0, 0], [2.1, 0], [1.6, .19], [1.2, .215], [.75, .29], [.3, .39], [-.1, .455], [-.42, .5], [-.6, .36], [-1.3, .33], [-2.0, .33]]);
+      band(orange, [[-.42, .5], [-.1, .455], [.3, .39], [.75, .29], [1.2, .215], [1.2, .23], [.75, .308], [.3, .41], [-.1, .472], [-.42, .515]]);
       // Rear endplates.
-      band(orange, [[1.8, 0.5], [2.02, 0.5], [2.4, 0.98], [2.4, 1.25], [2.2, 1.0]]);
-      band(ivory, [[2.04, 0.5], [2.06, 0.5], [2.4, 0.93], [2.4, 0.96]]);
+      band(navy, [[2.0, 0], [2.75, 0], [2.75, 1.4], [2.0, 1.4]]);
+      band(orange, [[2.0, .5], [2.24, .5], [2.62, 1.0], [2.62, 1.3], [2.42, 1.0], [2.0, .62]]);
+      band(ivory, [[2.27, .5], [2.292, .5], [2.62, .935], [2.62, .965]]);
       ctx.strokeStyle = 'rgba(0,2,8,.75)';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = .004 * scale;
       for (const z of seams) {
         ctx.beginPath();
         ctx.moveTo(at(z, 0)[0], at(z, 0)[1]);
-        ctx.lineTo(at(z, 1.25)[0], at(z, 1.25)[1]);
+        ctx.lineTo(at(z, 1.4)[0], at(z, 1.4)[1]);
         ctx.stroke();
         for (let y = 0.1; y < 1.2; y += 0.07) {
           ctx.fillStyle = '#6d7784';
           ctx.beginPath();
-          ctx.arc(at(z + 0.022, y)[0], at(z, y)[1], 1.7, 0, 7);
+          ctx.arc(at(z + 0.022, y)[0], at(z, y)[1], .004 * scale, 0, 7);
           ctx.fill();
         }
       }
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
       const word = (text: string, z: number, y: number, size: number, color: string, tilt = 0) => {
         ctx.save();
         ctx.translate(at(z, y)[0], at(z, y)[1]);
@@ -260,42 +271,48 @@ function livery() {
         ctx.fillText(text, 0, 0);
         ctx.restore();
       };
-      word('FormulaRL', 0.13, 0.475, 0.125, ivory, 0.07);
-      word('12', 1.0, 0.8, 0.17, ivory, 0.3);
-      word('SPA 7.004 KM', -1.14, 0.45, 0.042, ivory, -0.18);
+      word('FormulaRL', 0.12, .525, .125, ivory, .1);
+      word('12', .84, .77, .2, ivory, .12);
+      word('DAGGER', 1.3, .5, .062, ivory, .2);
+      word('SPA 7.004', -1.42, .52, .075, ivory, -.04);
+      word('PPO', -2.1, .435, .065, ivory, -.25);
       ctx.restore();
     }
     // Plan view: x runs up the sheet from the right-hand side to the left.
-    const plan = (z: number, x: number) => [(z + 2.6) * scale, 1024 + (1.25 - x) * scale];
+    const plan = (z: number, x: number): Flat => [(z - sheetStart) * scale, sheetPixels * .75 - x * scale];
     const band = (color: string, points: number[][]) => polygon(color, points.map(([z, x]) => plan(z, x)));
-    band(orange, [[-2.6, -0.22], [-2.34, -0.22], [-2.34, 0.22], [-2.6, 0.22]]);
-    band(ivory, [[-2.32, -0.22], [-2.305, -0.22], [-2.305, 0.22], [-2.32, 0.22]]);
+    band(orange, [[-3.05, -.2], [-2.75, -.2], [-2.67, 0], [-2.75, .2], [-3.05, .2]]);
+    band(ivory, [[-2.72, -.2], [-2.64, 0], [-2.72, .2], [-2.695, .2], [-2.615, 0], [-2.695, -.2]]);
     for (const s of [-1, 1]) {
-      band(orange, [[-2.6, s * 0.62], [-1.9, s * 0.8], [-1.9, s * 1.1], [-2.6, s * 1.1]]);
-      band(ivory, [[-2.6, s * 0.585], [-1.9, s * 0.765], [-1.9, s * 0.785], [-2.6, s * 0.605]]);
-      // Cooling louvres on the pod shoulder and two access hatches.
-      for (let i = 0; i < 9; i++) {
-        const z = 0.16 + i * 0.042, x = 0.5 - i * 0.012;
-        band('#02040a', [[z, s * (x - 0.085)], [z + 0.013, s * (x - 0.09)], [z + 0.013, s * (x + 0.075)], [z, s * (x + 0.08)]]);
-        band('#33476f', [[z + 0.013, s * (x - 0.09)], [z + 0.018, s * (x - 0.09)], [z + 0.018, s * (x + 0.075)], [z + 0.013, s * (x + 0.075)]]);
+      // Outer halves of the front flaps and the tail of the engine cover.
+      band(orange, [[-2.8, s * .66], [-2.2, s * .74], [-2.2, s * 1.2], [-2.8, s * 1.2]]);
+      band(ivory, [[-2.8, s * .632], [-2.2, s * .712], [-2.2, s * .728], [-2.8, s * .648]]);
+      band(orange, [[1.0, s * .4], [1.62, 0], [2.0, 0], [2.0, s * .4]]);
+      // Pinstripe along the pod shoulder.
+      band(orange, [[-.42, s * .69], [.3, s * .7], [.9, s * .58], [.9, s * .57], [.3, s * .688], [-.42, s * .678]]);
+      // Cooling louvres on the pod shoulder.
+      for (let i = 0; i < 12; i++) {
+        const z = .1 + i * .045, x = .5 - i * .01;
+        band('#02040a', [[z, s * (x - .1)], [z + .017, s * (x - .108)], [z + .017, s * (x + .085)], [z, s * (x + .09)]]);
+        band('#4a6396', [[z + .017, s * (x - .108)], [z + .022, s * (x - .108)], [z + .022, s * (x + .085)], [z + .017, s * (x + .085)]]);
       }
     }
     ctx.strokeStyle = 'rgba(0,2,8,.75)';
-    ctx.lineWidth = 1.6;
-    for (const z of seams) {
-      const [x, y] = plan(z, 0.8);
-      ctx.strokeRect(x, y, 0, 1.6 * scale);
-    }
-    ctx.strokeRect(...plan(-1.42, 0.07) as Flat, 0.24 * scale, 0.14 * scale);
-    ctx.save();
-    ctx.translate(...plan(-1.88, 0) as Flat);
-    ctx.rotate(Math.PI / 2);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `italic 900 ${0.19 * scale}px Arial`;
-    ctx.fillStyle = ivory;
-    ctx.fillText('12', 0, 0);
-    ctx.restore();
+    ctx.lineWidth = .004 * scale;
+    for (const z of seams) ctx.strokeRect(...plan(z, .8), 0, 1.6 * scale);
+    ctx.strokeRect(...plan(-1.6, .08), .3 * scale, .16 * scale);
+    const top = (text: string, z: number, x: number, size: number, turn: number) => {
+      ctx.save();
+      ctx.translate(...plan(z, x));
+      ctx.rotate(turn);
+      ctx.font = `italic 900 ${size * scale}px Arial`;
+      ctx.fillStyle = ivory;
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    };
+    top('12', -2.32, 0, .21, Math.PI / 2);
+    top('FormulaRL', -1.15, 0, .075, 0);
+    for (const s of [-1, 1]) top('RL', -2.4, s * .85, .1, Math.PI / 2);
   });
 }
 
@@ -320,13 +337,14 @@ function materials() {
   paint.onBeforeCompile = shader => {
     local(shader);
     shader.uniforms.livery = { value: livery() };
+    const metres = sheetLength.toFixed(3);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform sampler2D livery;')
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec3 facing = abs(normalize(vFacing));
-        float along = (vPlace.z + 2.6) / 5.0, high = clamp(vPlace.y / 5.0, 0.002, 0.248);
+        float along = (vPlace.z + ${(-sheetStart).toFixed(3)}) / ${metres}, high = clamp(vPlace.y / ${metres}, 0.002, 0.248);
         vec3 flank = texture2D(livery, vPlace.x > 0.0 ? vec2(1.0 - along, 0.5 + high) : vec2(along, 0.75 + high)).rgb;
-        vec3 above = texture2D(livery, vec2(along, 0.5 - (1.25 - clamp(vPlace.x, -1.2, 1.2)) / 5.0)).rgb;
+        vec3 above = texture2D(livery, vec2(along, 0.25 + clamp(vPlace.x, -1.4, 1.4) / ${metres})).rgb;
         diffuseColor.rgb *= mix(flank, above, smoothstep(-0.08, 0.08, facing.y - facing.x * 1.25));`);
   };
   carbon.onBeforeCompile = shader => {
@@ -404,159 +422,185 @@ function decal(parent: T.Group, source: T.BufferGeometry, map: T.Texture,
 }
 
 function bodywork({ add, box }: Parts, m: Finishes) {
-  // Nose and survival cell. The first two feature lines part to form the
-  // cockpit opening and its padded rim.
+  // Long nose, then a high survival cell that is nearly level from the front
+  // axle to the cockpit. The first two feature lines part to form its opening.
   add(m.paint, '#ffffff', skin([
-    [-2.53, [[0, .212], [.045, .211], [.08, .204], [.096, .19], [.09, .175], [.05, .166], [0, .165]]],
-    [-2.50, [[0, .232], [.055, .23], [.096, .219], [.114, .198], [.107, .175], [.055, .161], [0, .16]]],
-    [-2.40, [[0, .265], [.06, .262], [.108, .245], [.128, .213], [.12, .18], [.062, .163], [0, .162]]],
-    [-2.10, [[0, .362], [.066, .358], [.118, .338], [.142, .296], [.136, .25], [.075, .222], [0, .218]]],
-    [-1.65, [[0, .497], [.078, .494], [.136, .472], [.168, .42], [.166, .34], [.1, .29], [0, .285]]],
-    [-1.15, [[0, .602], [.095, .6], [.17, .575], [.21, .5], [.208, .36], [.13, .285], [0, .275]]],
-    [-0.82, [[0, .652], [.11, .652], [.205, .625], [.255, .53], [.25, .35], [.16, .255], [0, .245]]],
-    [-0.62, [[.125, .6], [.16, .665], [.235, .645], [.285, .55], [.285, .35], [.18, .22], [0, .21]]],
-    [-0.30, [[.2, .58], [.225, .678], [.282, .66], [.316, .56], [.316, .35], [.2, .19], [0, .18]]],
-    [0.05, [[.212, .6], [.235, .705], [.286, .685], [.326, .58], [.326, .35], [.2, .17], [0, .16]]],
-    [0.34, [[.19, .66], [.215, .775], [.265, .75], [.32, .6], [.33, .36], [.2, .16], [0, .15]]],
+    [-2.98, [[0, .222], [.055, .221], [.095, .212], [.112, .197], [.104, .18], [.055, .171], [0, .17]]],
+    [-2.94, [[0, .246], [.066, .244], [.114, .232], [.134, .208], [.124, .182], [.066, .168], [0, .167]]],
+    [-2.80, [[0, .287], [.07, .285], [.124, .269], [.148, .234], [.138, .196], [.074, .176], [0, .175]]],
+    [-2.50, [[0, .388], [.074, .386], [.132, .368], [.16, .322], [.152, .262], [.086, .23], [0, .228]]],
+    [-2.15, [[0, .507], [.082, .505], [.146, .486], [.178, .43], [.172, .35], [.1, .3], [0, .297]]],
+    [-1.90, [[0, .572], [.092, .571], [.164, .553], [.198, .49], [.192, .38], [.112, .313], [0, .308]]],
+    [-1.50, [[0, .614], [.105, .614], [.186, .597], [.224, .52], [.216, .37], [.13, .295], [0, .288]]],
+    [-1.05, [[0, .642], [.112, .643], [.205, .627], [.25, .54], [.242, .36], [.15, .27], [0, .262]]],
+    [-0.80, [[0, .655], [.115, .657], [.215, .637], [.268, .545], [.262, .35], [.165, .247], [0, .238]]],
+    [-0.62, [[.125, .6], [.16, .668], [.238, .648], [.288, .55], [.285, .35], [.18, .22], [0, .21]]],
+    [-0.30, [[.2, .58], [.225, .68], [.284, .662], [.318, .56], [.316, .35], [.2, .19], [0, .18]]],
+    [0.05, [[.212, .6], [.235, .71], [.288, .69], [.328, .58], [.326, .35], [.2, .17], [0, .16]]],
+    [0.34, [[.19, .66], [.215, .785], [.267, .76], [.322, .6], [.33, .36], [.2, .16], [0, .15]]],
     [0.55, [[.1, .66], [.13, .72], [.18, .7], [.25, .55], [.26, .36], [.16, .16], [0, .15]]],
   ], { caps: false }));
-  add(m.paint, '#ffffff', loft([[-2.532, 0, .189, .088, .021], [-2.51, 0, .19, .098, .028]], 0.8));
+  add(m.paint, '#ffffff', loft([[-3.0, 0, .196, .09, .018], [-2.975, 0, .197, .111, .027]], 0.8));
+  // Keel and the splitter under the driver's legs.
   add(m.carbon, black, loft([
-    [-1.05, 0, .2, .1, .02], [-0.8, 0, .19, .2, .05], [-0.4, 0, .17, .28, .08], [0.4, 0, .17, .3, .08], [1.3, 0, .2, .16, .1],
+    [-1.35, 0, .2, .05, .02], [-1.1, 0, .17, .13, .05], [-0.6, 0, .16, .27, .08], [0.4, 0, .17, .3, .08], [1.4, 0, .2, .16, .1],
   ], 0.5));
+  add(m.carbon, black, loft([[-1.32, 0, .075, .1, .008], [-1.2, 0, .07, .17, .014], [-.7, 0, .07, .2, .016]], .5));
 
-  // Engine cover, flaring out onto the sidepod deck.
+  // Engine cover: tall behind the roll hoop, tightly waisted at the gearbox.
   add(m.paint, '#ffffff', skin([
-    [0.29, [[0, .87], [.09, .865], [.17, .83], [.225, .74], [.262, .665], [.33, .622], [.44, .583]]],
-    [0.55, [[0, 1.0], [.055, .985], [.115, .9], [.165, .76], [.215, .645], [.3, .577], [.42, .53]]],
-    [0.85, [[0, .93], [.04, .915], [.085, .82], [.125, .69], [.165, .57], [.24, .5], [.34, .455]]],
-    [1.20, [[0, .76], [.03, .745], [.06, .67], [.085, .57], [.11, .475], [.155, .41], [.21, .365]]],
-    [1.55, [[0, .58], [.025, .57], [.045, .52], [.06, .46], [.075, .4], [.095, .35], [.12, .31]]],
-    [1.85, [[0, .47], [.02, .465], [.035, .44], [.045, .4], [.05, .36], [.05, .33], [.05, .3]]],
+    [0.29, [[0, .88], [.09, .875], [.17, .84], [.228, .75], [.265, .675], [.335, .635], [.44, .612]]],
+    [0.58, [[0, 1.0], [.055, .985], [.112, .9], [.158, .76], [.205, .65], [.29, .59], [.42, .56]]],
+    [0.92, [[0, .925], [.038, .91], [.078, .82], [.115, .69], [.155, .575], [.23, .51], [.34, .475]]],
+    [1.30, [[0, .765], [.026, .75], [.052, .675], [.076, .575], [.1, .485], [.145, .42], [.21, .375]]],
+    [1.70, [[0, .6], [.022, .59], [.04, .54], [.054, .475], [.068, .41], [.09, .355], [.12, .315]]],
+    [2.06, [[0, .5], [.018, .495], [.032, .465], [.042, .42], [.048, .375], [.05, .34], [.05, .31]]],
   ]));
   add(m.paint, '#ffffff', loft([
-    [0.262, 0, 1.02, .112, .084], [0.28, 0, 1.021, .124, .096], [0.4, 0, 1.015, .128, .108],
-    [0.6, 0, .965, .1, .112], [0.85, 0, .87, .05, .085], [1.05, 0, .78, .02, .06],
-  ], 0.85));
-  add(m.rubber, recess, loft([[0.258, 0, 1.02, .098, .07], [0.27, 0, 1.02, .1, .072]], 0.85));
-  box(m.carbon, graphite, [0, 1.02, .259], [.008, .14, .01]);
-  box(m.carbon, graphite, [0, 1.0, .259], [.19, .008, .01]);
-  add(m.paint, '#ffffff', plate(0, 0.008, [[0.5, 1.03], [0.62, 1.075], [1.0, .98], [1.62, .84], [1.74, .8], [1.76, .5], [0.9, .8]]));
+    [0.235, 0, 1.03, .108, .078], [0.255, 0, 1.031, .124, .094], [0.4, 0, 1.02, .128, .108],
+    [0.62, 0, .97, .098, .112], [0.9, 0, .872, .048, .085], [1.12, 0, .78, .02, .06],
+  ], 0.8));
+  add(m.rubber, recess, loft([[0.23, 0, 1.03, .098, .068], [0.245, 0, 1.03, .1, .07]], 0.8));
+  box(m.carbon, graphite, [0, 1.03, .232], [.01, .136, .012]);
+  for (const s of [-1, 1]) add(m.carbon, graphite, rod([s * .09, .985, .232], [0, 1.01, .232], .006));
+  // Shark fin.
+  add(m.paint, '#ffffff', plate(0, 0.008, [[0.55, 1.03], [0.7, 1.07], [1.05, 1.0], [1.7, .875], [1.98, .83], [2.02, .8], [2.04, .52], [1.2, .75]]));
   // Camera pod and antennas.
-  add(m.carbon, black, loft([[0.33, 0, 1.135, .02, .02], [0.5, 0, 1.13, .02, .03]], 0.7));
-  add(m.enamel, '#d8c022', loft([[0.32, 0, 1.165, .06, .01], [0.335, 0, 1.165, .07, .017], [0.4, 0, 1.165, .07, .014]], 0.6));
-  for (const s of [-1, 1]) add(m.visor, recess, rod([s * .05, 1.166, .316], [s * .05, 1.166, .325], .011));
-  add(m.carbon, black, rod([0, .55, -1.28], [0, .7, -1.25], .004, .002));
-  add(m.alloy, graphite, rod([0, .47, -1.72], [0, .575, -1.72], .005));
-  add(m.alloy, graphite, rod([0, .575, -1.72], [0, .575, -1.8], .004));
-
-  // Sidepods: a shallow inlet over a deep undercut, a downwash ramp behind.
-  const inlet: Flat[] = [[.3, .607], [.48, .617], [.66, .602], [.718, .562], [.69, .505], [.55, .478], [.38, .472], [.3, .477], [.285, .54]];
-  add(m.paint, '#ffffff', skin([
-    [-0.51, inlet],
-    [-0.49, [[.292, .617], [.48, .627], [.668, .611], [.732, .562], [.7, .494], [.55, .464], [.38, .456], [.29, .46], [.275, .54]]],
-    [-0.35, [[.28, .632], [.48, .64], [.68, .618], [.76, .55], [.718, .46], [.55, .4], [.4, .34], [.3, .3], [.26, .45]]],
-    [-0.05, [[.26, .628], [.48, .629], [.69, .597], [.778, .51], [.738, .4], [.56, .3], [.44, .2], [.32, .13], [.24, .4]]],
-    [0.30, [[.24, .602], [.46, .594], [.67, .551], [.768, .455], [.737, .34], [.58, .225], [.47, .14], [.32, .1], [.22, .35]]],
-    [0.70, [[.2, .54], [.39, .525], [.59, .468], [.685, .375], [.67, .265], [.55, .165], [.43, .11], [.28, .09], [.18, .3]]],
-    [1.05, [[.15, .46], [.28, .44], [.42, .373], [.485, .29], [.47, .205], [.4, .14], [.32, .105], [.2, .09], [.13, .26]]],
-    [1.35, [[.1, .39], [.17, .37], [.24, .325], [.27, .265], [.265, .2], [.23, .15], [.18, .125], [.13, .12], [.09, .25]]],
-    [1.62, [[.05, .36], [.09, .35], [.12, .32], [.135, .275], [.13, .225], [.11, .19], [.08, .175], [.05, .17], [.04, .26]]],
-  ], { closed: true, caps: true }));
-  const inner = (z: number, f: number): Station => [z, inlet.map(([x, y]) => [.5 + (x - .5) * f, .543 + (y - .543) * (f - .06)])];
-  add(m.rubber, recess, skin([inner(-0.514, .95), inner(-0.5, .96)], { closed: true, caps: true, detail: 1 }));
+  add(m.carbon, black, loft([[0.31, 0, 1.145, .018, .022], [0.5, 0, 1.14, .02, .03]], 0.7));
+  add(m.enamel, '#d8c022', loft([[0.29, 0, 1.18, .075, .01], [0.31, 0, 1.18, .088, .018], [0.38, 0, 1.18, .088, .014], [.41, 0, 1.18, .08, .006]], 0.6));
+  for (const s of [-1, 1]) add(m.visor, recess, rod([s * .062, 1.181, .286], [s * .062, 1.181, .297], .012));
+  add(m.carbon, black, rod([0, .62, -1.42], [0, .76, -1.38], .004, .002));
+  add(m.alloy, graphite, rod([0, .54, -2.0], [0, .645, -2.0], .005));
+  add(m.alloy, graphite, rod([0, .645, -2.0], [0, .645, -2.09], .004));
   for (const s of [-1, 1]) {
-    for (const x of [.39, .5, .61]) box(m.carbon, graphite, [s * x, .543, -.514], [.005, .115, .012]);
-    // Mirrors on two thin stays.
-    add(m.carbon, black, rod([s * .27, .64, -.52], [s * .55, .745, -.5], .007, .007, 2.4));
-    add(m.carbon, black, rod([s * .56, .62, -.42], [s * .59, .72, -.48], .006, .006, 2.4));
-    add(m.paint, '#ffffff', loft([[-0.555, s * .585, .762, .05, .012], [-0.53, s * .585, .764, .092, .034],
-      [-0.475, s * .585, .765, .104, .042], [-0.44, s * .585, .765, .102, .041]], 0.62));
-    add(m.visor, '#8d9ba6', loft([[-0.441, s * .585, .765, .092, .032], [-0.437, s * .585, .765, .092, .032]], 0.62));
+    // Nose cameras, and the vanity panel gap ahead of the bulkhead.
+    add(m.carbon, black, loft([[-2.6, s * .205, .335, .008, .01], [-2.57, s * .205, .335, .018, .02], [-2.49, s * .205, .338, .018, .02], [-2.44, s * .205, .34, .008, .01]], .8));
+    add(m.carbon, black, rod([s * .14, .33, -2.53], [s * .2, .335, -2.53], .006, .006, 3));
+  }
+
+  // Sidepods: a wide letterbox inlet under a forward upper lip, a deep undercut,
+  // and a broad ramp that carries the air down to the coke-bottle waist.
+  const inlet: Flat[] = [[.31, .62], [.49, .626], [.68, .618], [.738, .598], [.744, .545], [.69, .506], [.44, .488], [.325, .492], [.298, .555]];
+  add(m.paint, '#ffffff', skin([
+    [-0.43, inlet],
+    [-0.41, [[.3, .632], [.49, .638], [.69, .63], [.752, .606], [.758, .545], [.7, .494], [.44, .47], [.32, .47], [.285, .555]]],
+    [-0.25, [[.28, .643], [.48, .65], [.715, .639], [.786, .606], [.792, .53], [.725, .468], [.44, .41], [.335, .28], [.26, .45]]],
+    [0.05, [[.26, .641], [.48, .645], [.725, .628], [.797, .586], [.8, .498], [.725, .425], [.45, .33], [.34, .135], [.24, .4]]],
+    [0.38, [[.23, .622], [.46, .62], [.715, .59], [.795, .538], [.797, .44], [.715, .362], [.47, .235], [.34, .105], [.2, .36]]],
+    [0.72, [[.19, .573], [.43, .557], [.68, .508], [.77, .447], [.772, .352], [.69, .272], [.49, .16], [.33, .1], [.17, .3]]],
+    [1.02, [[.15, .497], [.35, .468], [.565, .404], [.658, .336], [.66, .256], [.585, .186], [.43, .12], [.27, .1], [.13, .27]]],
+    [1.34, [[.11, .413], [.225, .386], [.35, .33], [.415, .27], [.412, .212], [.355, .16], [.27, .125], [.17, .115], [.1, .25]]],
+    [1.76, [[.06, .375], [.11, .357], [.155, .318], [.175, .27], [.17, .225], [.14, .188], [.1, .172], [.06, .167], [.05, .26]]],
+  ], { closed: true, caps: true, detail: 12 }));
+  add(m.paint, '#ffffff', sheet([
+    [-0.56, [[.34, .613], [.5, .622], [.655, .611], [.715, .588]]], [-0.5, [[.318, .621], [.49, .63], [.665, .618], [.732, .588]]],
+    [-0.4, [[.3, .624], [.49, .634], [.675, .621], [.745, .586]]],
+  ], .014));
+  const inner = (z: number, f: number): Station => [z, inlet.map(([x, y]) => [.515 + (x - .515) * f, .558 + (y - .558) * (f - .06)])];
+  add(m.rubber, recess, skin([inner(-0.434, .95), inner(-0.42, .96)], { closed: true, caps: true, detail: 1 }));
+  for (const s of [-1, 1]) {
+    for (const x of [.42, .52, .62]) box(m.carbon, graphite, [s * x, .558, -.434], [.005, .1, .012]);
+    // Mirrors: a housing inside a turning vane, on two thin stays.
+    add(m.carbon, black, rod([s * .27, .66, -.6], [s * .57, .775, -.56], .007, .007, 2.8));
+    add(m.carbon, black, rod([s * .6, .63, -.44], [s * .635, .74, -.53], .006, .006, 3));
+    add(m.paint, '#ffffff', loft([[-0.625, s * .605, .79, .05, .012], [-0.6, s * .605, .792, .098, .034],
+      [-0.54, s * .605, .793, .112, .042], [-0.5, s * .605, .793, .11, .041]], 0.6));
+    add(m.visor, '#8d9ba6', loft([[-0.501, s * .605, .793, .1, .032], [-0.497, s * .605, .793, .1, .032]], 0.6));
+    add(m.carbon, black, tube([[s * .5, .737, -.56], [s * .7, .74, -.55], [s * .735, .77, -.55], [s * .735, .82, -.545], [s * .7, .85, -.54]], .006, 18));
   }
 }
 
 function aerodynamics(shell: T.Group, { add, box }: Parts, m: Finishes) {
-  add(m.carbon, black, wing([[0, .138, -2.53, .24, .05], [.18, .13, -2.535, .245, .05], [.36, .088, -2.54, .25, .06],
-    [.62, .078, -2.49, .25, .08], [.85, .1, -2.43, .22, .12], [.935, .125, -2.4, .2, .15]], .07));
-  add(m.carbon, black, wing([[.05, .175, -2.315, .1, .25], [.36, .118, -2.315, .11, .3], [.62, .115, -2.265, .11, .32],
-    [.85, .145, -2.23, .1, .34], [.935, .172, -2.215, .09, .34]]));
-  add(m.paint, '#ffffff', wing([[.1, .216, -2.23, .085, .35], [.36, .162, -2.23, .1, .42], [.62, .162, -2.175, .1, .45],
-    [.85, .19, -2.15, .085, .45], [.935, .215, -2.14, .075, .45]]));
-  add(m.paint, '#ffffff', wing([[.1, .256, -2.165, .07, .4], [.36, .212, -2.155, .085, .55], [.62, .212, -2.1, .085, .58],
-    [.85, .235, -2.085, .07, .55], [.935, .252, -2.08, .065, .5]]));
-  add(m.carbon, black, sheet([
-    [-2.53, [[.925, .075], [.935, .1], [.94, .13]]], [-2.33, [[.92, .062], [.948, .15], [.938, .235]]],
-    [-2.16, [[.93, .06], [.96, .175], [.94, .29]]], [-2.04, [[.95, .1], [.975, .19], [.955, .295]]],
+  // Front wing: four elements, low outboard of the nose and swept to the tips.
+  add(m.carbon, black, wing([[0, .137, -2.98, .26, .04], [.2, .126, -2.98, .26, .05], [.45, .076, -2.93, .27, .07],
+    [.7, .076, -2.83, .26, .1], [.9, .1, -2.73, .23, .15], [.98, .13, -2.69, .2, .18]], .07));
+  add(m.carbon, black, wing([[.08, .168, -2.735, .12, .22], [.45, .115, -2.68, .125, .3], [.7, .12, -2.59, .12, .34],
+    [.9, .152, -2.515, .11, .36], [.98, .18, -2.5, .1, .36]]));
+  add(m.paint, '#ffffff', wing([[.1, .21, -2.632, .11, .4], [.45, .17, -2.575, .12, .5], [.7, .177, -2.49, .11, .54],
+    [.9, .206, -2.425, .095, .54], [.98, .23, -2.415, .085, .5]]));
+  add(m.paint, '#ffffff', wing([[.12, .268, -2.545, .1, .55], [.45, .242, -2.485, .11, .7], [.7, .248, -2.41, .1, .72],
+    [.9, .266, -2.355, .08, .7], [.98, .28, -2.35, .07, .6]]));
+  // Endplate, turned outwards towards the tyre, with its foot and dive plane.
+  add(m.paint, '#ffffff', sheet([
+    [-2.74, [[.962, .07], [.978, .105], [.975, .15]]], [-2.6, [[.955, .056], [.985, .15], [.975, .27]]],
+    [-2.42, [[.96, .055], [.992, .18], [.978, .338]]], [-2.28, [[.975, .1], [1.0, .21], [.985, .345]]],
   ]));
-  add(m.carbon, graphite, sheet([[-2.5, [[.95, .068], [.985, .066], [1.0, .075]]], [-2.1, [[.95, .066], [.995, .062], [1.01, .08]]]], .008));
-  for (const s of [-1, 1]) for (const x of [.3, .55, .76]) {
-    add(m.alloy, graphite, plate(s * x, .003, [[-2.33, .13], [-2.12, .19], [-2.06, .28], [-2.1, .285], [-2.2, .22], [-2.32, .165]]));
+  add(m.carbon, graphite, sheet([[-2.72, [[.95, .062], [.985, .06], [1.0, .07]]], [-2.3, [[.95, .06], [.99, .057], [1.0, .078]]]], .008));
+  for (const s of [-1, 1]) {
+    // Slot-gap separators between the elements.
+    for (const x of [.3, .55]) for (const [z, y, tilt] of [[-2.665, .11, .3], [-2.56, .162, .5], [-2.47, .232, .75]]) {
+      box(m.alloy, graphite, [s * x, y + .012, z], [.004, .03, .06], -tilt);
+    }
   }
 
-  // Rear wing: a flap over a main plane, both running into rolled endplates.
-  add(m.carbon, black, wing([[0, .85, 1.9, .245, .17], [.3, .858, 1.9, .24, .18], [.5, .885, 1.905, .22, .2], [.565, .905, 1.92, .19, .22]], .1, .1));
-  const flap = wing([[0, .938, 2.11, .15, .72], [.3, .942, 2.112, .148, .72], [.48, .955, 2.12, .14, .7], [.555, .965, 2.13, .13, .66]], .08, .08);
+  // Rear wing: a deep spooned main plane under a tall flap, both rolling into
+  // the endplates.
+  add(m.carbon, black, wing([[0, .82, 2.03, .29, .2], [.25, .832, 2.03, .285, .21], [.44, .872, 2.04, .255, .22], [.565, .915, 2.07, .21, .24]], .1, .11));
+  const flap = wing([[0, .932, 2.275, .195, .74], [.3, .938, 2.277, .192, .74], [.48, .952, 2.285, .18, .72], [.555, .965, 2.295, .165, .68]], .08, .08);
   // DRS swings the flap about its trailing edge, so it moves on its own.
   const drs = new T.Group(), hung = new T.Group();
-  drs.position.set(0, 1.037, 2.223);
+  drs.position.set(0, 1.063, 2.419);
   hung.position.copy(drs.position).negate();
   drs.add(hung);
   shell.add(drs);
   const moving = assembly(hung);
   moving.add(m.paint, '#ffffff', flap);
   moving.finish();
-  decal(hung, flap, painted(1024, 128, ctx => {
+  decal(hung, flap, painted(1024, 160, ctx => {
     ctx.fillStyle = ivory;
-    ctx.font = 'italic 900 104px Arial';
+    ctx.font = 'italic 900 138px Arial';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('FormulaRL', 512, 68);
+    ctx.fillText('FormulaRL', 512, 86);
   }), (x, y, z) => {
-    const c = (y - .938) * Math.sin(.72) + (z - 2.11) * Math.cos(.72), h = (y - .938) * Math.cos(.72) - (z - 2.11) * Math.sin(.72);
+    const c = (y - .932) * Math.sin(.74) + (z - 2.275) * Math.cos(.74), h = (y - .932) * Math.cos(.74) - (z - 2.275) * Math.sin(.74);
     // Only the rear face, below the camber line.
-    const camber = -.08 * 4 * (c / .15) * (1 - c / .15) * .15;
-    return h < camber + .0005 ? [.5 + x / .98, .5 + (c - .078) / .122] : null;
+    const camber = -.08 * 4 * (c / .195) * (1 - c / .195) * .195;
+    return h < camber + .0005 ? [.5 + x / .98, .5 + (c - .1) / .153] : null;
   });
   add(m.paint, '#ffffff', sheet([
-    [1.9, [[.552, .69], [.572, .77], [.574, .85], [.56, .895], [.52, .905]]],
-    [2.06, [[.54, .56], [.572, .74], [.578, .92], [.555, .985], [.5, 1.0]]],
-    [2.24, [[.535, .56], [.57, .74], [.58, .96], [.55, 1.045], [.47, 1.066]]],
+    [2.04, [[.548, .67], [.572, .77], [.576, .86], [.562, .915], [.52, .928]]],
+    [2.22, [[.532, .54], [.57, .73], [.58, .93], [.558, 1.005], [.5, 1.02]]],
+    [2.44, [[.525, .54], [.567, .73], [.582, .975], [.552, 1.075], [.46, 1.096]]],
   ], .012));
   add(m.carbon, black, sheet([
-    [2.03, [[.505, .3], [.515, .42], [.54, .6]]], [2.12, [[.505, .33], [.515, .44], [.538, .58]]], [2.2, [[.507, .36], [.516, .45], [.536, .57]]],
+    [2.1, [[.5, .3], [.51, .42], [.533, .58]]], [2.24, [[.5, .34], [.512, .44], [.531, .56]]], [2.36, [[.502, .38], [.512, .46], [.53, .55]]],
   ]));
-  add(m.carbon, black, wing([[0, .455, 1.94, .15, .32], [.25, .47, 1.94, .15, .34], [.525, .44, 1.95, .13, .3]]));
-  add(m.carbon, black, wing([[0, .528, 2.06, .1, .6], [.25, .545, 2.06, .1, .62], [.52, .505, 2.06, .09, .55]]));
-  add(m.carbon, black, plate(0, .014, [[1.66, .4], [1.86, .42], [1.93, .62], [1.98, .8], [2.0, .86], [1.94, .87], [1.86, .7], [1.76, .52]]));
-  add(m.carbon, black, loft([[1.98, 0, .94, .012, .012], [2.03, 0, .955, .022, .022], [2.2, 0, 1.04, .014, .014]], .8));
+  add(m.carbon, black, wing([[0, .475, 2.08, .17, .34], [.25, .49, 2.08, .17, .36], [.52, .45, 2.09, .15, .32]]));
+  add(m.carbon, black, wing([[0, .555, 2.215, .12, .62], [.25, .572, 2.215, .12, .64], [.515, .52, 2.215, .105, .57]]));
+  // Swan-neck pylon and the DRS actuator.
+  add(m.carbon, black, plate(0, .016, [[1.8, .42], [2.0, .44], [2.03, .62], [2.06, .78], [2.12, .88], [2.2, .9], [2.18, .93], [2.06, .93], [1.98, .82], [1.92, .6]]));
+  add(m.carbon, black, loft([[2.1, 0, .95, .012, .012], [2.16, 0, .97, .024, .024], [2.38, 0, 1.06, .014, .014]], .8));
 
   // Floor: raised tunnel mouths, a flat plank edge and the diffuser roof.
   const half = (w: number, top: number, edge: number, bottom: number): Flat[] =>
     [[0, top], [w * .55, top], [w - .06, (top + edge) / 2 + .006], [w, edge], [w, edge - .01], [w - .05, bottom], [0, bottom]];
   add(m.carbon, black, skin([
-    [-0.98, half(.38, .2, .2, .185)], [-0.8, half(.62, .19, .188, .172)], [-0.58, half(.74, .155, .13, .115)],
-    [-0.25, half(.785, .115, .09, .07)], [0.85, half(.785, .11, .088, .068)], [1.1, half(.69, .12, .092, .07)],
-    [1.26, half(.55, .14, .11, .08)], [1.62, half(.53, .24, .225, .205)], [2.04, half(.52, .345, .34, .322)],
+    [-1.04, half(.5, .222, .22, .206)], [-0.86, half(.7, .21, .2, .186)], [-0.58, half(.785, .165, .14, .125)],
+    [-0.22, half(.8, .118, .09, .072)], [0.9, half(.8, .112, .088, .07)], [1.12, half(.7, .12, .092, .072)],
+    [1.3, half(.555, .14, .11, .08)], [1.72, half(.535, .235, .22, .2)], [2.2, half(.525, .36, .355, .337)],
   ], { caps: true }));
-  add(m.carbon, graphite, sheet([[-0.2, [[.77, .1], [.81, .098], [.83, .118]]], [0.35, [[.78, .1], [.82, .097], [.84, .12]]],
-    [0.88, [[.77, .1], [.8, .1], [.82, .135]]]], .007));
-  for (const [x, z] of [[.36, -.98], [.47, -.92], [.58, -.84], [.68, -.72]]) {
-    add(m.carbon, black, sheet([[z, [[x, .075], [x, .13], [x, .2]]], [z + .16, [[x + .02, .065], [x + .025, .12], [x + .02, .185]]],
-      [z + .36, [[x + .07, .06], [x + .075, .09], [x + .07, .12]]]], .007));
+  // Edge wing with its supports, and the fences at the tunnel mouths.
+  add(m.carbon, graphite, sheet([[-0.3, [[.775, .125], [.815, .118], [.835, .14]]], [0.3, [[.785, .118], [.825, .108], [.845, .135]]],
+    [0.92, [[.775, .12], [.808, .112], [.825, .16]]]], .007));
+  for (const s of [-1, 1]) for (let i = 0; i < 6; i++) box(m.alloy, graphite, [s * .81, .112, -.2 + i * .2], [.05, .02, .004]);
+  for (const [x, z] of [[.31, -1.03], [.41, -1.01], [.51, -.97], [.61, -.88]]) {
+    add(m.carbon, black, sheet([[z, [[x, .07], [x, .14], [x, .215]]], [z + .18, [[x + .025, .06], [x + .03, .13], [x + .025, .195]]],
+      [z + .42, [[x + .085, .06], [x + .09, .095], [x + .085, .13]]]], .007));
   }
   for (const s of [-1, 1]) {
     for (const x of [.16, .29, .41, .515]) {
-      add(m.carbon, black, plate(s * x, .006, [[1.3, .09], [1.62, .21], [2.04, .335], [2.05, .25], [1.88, .14], [1.4, .08]]));
+      add(m.carbon, black, plate(s * x, .006, [[1.36, .09], [1.72, .2], [2.2, .35], [2.22, .25], [2.02, .13], [1.48, .075]]));
     }
   }
   // Gearbox, crash structure, exhaust and rain light.
-  add(m.carbon, graphite, loft([[1.2, 0, .3, .12, .12], [1.7, 0, .3, .09, .1], [1.95, 0, .335, .055, .055], [2.14, 0, .35, .042, .05]], .6));
-  add(m.alloy, '#5b5148', rod([0, .43, 1.75], [0, .445, 1.96], .052, .055));
-  add(m.rubber, recess, rod([0, .445, 1.958], [0, .4452, 1.963], .048));
-  box(m.rubber, recess, [0, .352, 2.141], [.062, .078, .006]);
-  for (let i = 0; i < 4; i++) box(m.lamps, '#ff2a20', [0, .325 + .018 * i, 2.145], [.05, .011, .004]);
-  for (const s of [-1, 1]) box(m.lamps, '#c81c16', [s * .572, .8, 2.247], [.007, .12, .008]);
+  add(m.carbon, graphite, loft([[1.3, 0, .3, .12, .12], [1.8, 0, .31, .085, .1], [2.1, 0, .35, .055, .055], [2.42, 0, .37, .04, .048]], .6));
+  add(m.alloy, '#6b5d50', rod([0, .455, 1.95], [0, .475, 2.17], .056, .06));
+  add(m.rubber, recess, rod([0, .475, 2.168], [0, .4752, 2.173], .053));
+  for (const s of [-1, 1]) add(m.alloy, '#5b5148', rod([s * .068, .425, 1.98], [s * .068, .43, 2.12], .018));
+  box(m.rubber, recess, [0, .37, 2.421], [.062, .078, .006]);
+  for (let i = 0; i < 4; i++) box(m.lamps, '#ff2a20', [0, .343 + .018 * i, 2.425], [.05, .011, .004]);
+  for (const s of [-1, 1]) box(m.lamps, '#c81c16', [s * .572, .82, 2.447], [.007, .13, .008]);
   return drs;
 }
 
@@ -618,20 +662,20 @@ function cockpit(shell: T.Group, parts: Parts, m: Finishes) {
   }
   // Halo: a flattened hoop that tapers forward to one slim pillar.
   const path = new T.CatmullRomCurve3([
-    [.225, .74, .4], [.262, .86, .27], [.277, .985, .08], [.27, 1.065, -.14], [.225, 1.1, -.35], [.125, 1.106, -.515], [0, 1.104, -.575],
-    [-.125, 1.106, -.515], [-.225, 1.1, -.35], [-.27, 1.065, -.14], [-.277, .985, .08], [-.262, .86, .27], [-.225, .74, .4],
+    [.225, .74, .42], [.262, .84, .28], [.277, .935, .08], [.27, .995, -.14], [.225, 1.025, -.36], [.125, 1.034, -.53], [0, 1.033, -.59],
+    [-.125, 1.034, -.53], [-.225, 1.025, -.36], [-.27, .995, -.14], [-.277, .935, .08], [-.262, .84, .28], [-.225, .74, .42],
   ].map(p => new T.Vector3(...p)));
   const hoop = new T.TubeGeometry(path, 90, 1, 16), centre = new T.Vector3(), q = hoop.attributes.position;
   for (let i = 0; i < q.count; i++) {
     const t = Math.floor(i / 17) / 90;
     path.getPointAt(t, centre);
-    const r = .021 + .008 * Math.abs(2 * t - 1) ** 2;
+    const r = .026 + .009 * Math.abs(2 * t - 1) ** 2;
     q.setXYZ(i, centre.x + (q.getX(i) - centre.x) * r, centre.y + (q.getY(i) - centre.y) * r * .8, centre.z + (q.getZ(i) - centre.z) * r * 1.25);
   }
   hoop.computeVertexNormals();
   add(m.carbon, black, hoop);
-  add(m.carbon, black, rod([0, .63, -.8], [0, 1.1, -.565], .013, .011, 3.4));
-  add(m.carbon, black, oval([0, 1.098, -.562], [.05, .024, .036]));
+  add(m.carbon, black, rod([0, .635, -.86], [0, 1.028, -.58], .015, .013, 4));
+  add(m.carbon, black, oval([0, 1.028, -.577], [.055, .024, .04]));
   // Dash hood ahead of the steering wheel.
   add(m.carbon, black, loft([[-.76, 0, .61, .06, .03], [-.68, 0, .63, .13, .05], [-.58, 0, .635, .165, .06]], .8));
   add(m.carbon, black, rod([0, 0.64, -0.62], [0, 0.752, -0.449], 0.022, 0.018));
@@ -683,19 +727,19 @@ function cockpit(shell: T.Group, parts: Parts, m: Finishes) {
 
 // Model one wheel facing +X. Mirror inside the roll group so the rolling
 // axis and direction stay identical on both sides.
-function wheelModel(m: Finishes) {
+function wheelModel(m: Finishes, halfWidth: number) {
   const model = new T.Group();
   const { add, finish } = assembly(model);
   function lathe(profile: number[][], segments = 64) {
-    return new T.LatheGeometry(profile.map(([r, x]) => new T.Vector2(r, x)), segments).rotateZ(-Math.PI / 2);
+    return new T.LatheGeometry(profile.map(([r, x]) => new T.Vector2(r, x + Math.sign(x) * (halfWidth - .152))), segments).rotateZ(-Math.PI / 2);
   }
-  const sidewall = [[0.236, 0.139], [0.248, 0.147], [0.275, 0.152], [0.302, 0.15], [0.326, 0.142], [0.34, 0.131]];
+  const sidewall = [[0.236, 0.139], [0.248, 0.147], [0.275, 0.152], [0.306, 0.15], [0.333, 0.142], [0.349, 0.13]];
   add(m.rubber, '#17171a', lathe([
-    ...sidewall.map(([r, x]) => [r, -x]), [0.3475, -0.118], [0.35, -0.1], [0.3505, 0], [0.35, 0.1], [0.3475, 0.118],
+    ...sidewall.map(([r, x]) => [r, -x]), [0.3565, -0.117], [0.3595, -0.1], [0.3605, 0], [0.3595, 0.1], [0.3565, 0.117],
     ...sidewall.slice().reverse(),
   ]));
   // Scrubbed band across the tread, where the tyre meets the road.
-  add(m.rubber, '#232224', lathe([[0.3508, -0.092], [0.3514, -0.05], [0.3514, 0.05], [0.3508, 0.092]]));
+  add(m.rubber, '#232224', lathe([[0.3602, -0.092], [0.361, -0.05], [0.361, 0.05], [0.3602, 0.092]]));
   add(m.alloy, '#33373c', lathe([[0.2, -0.13], [0.232, -0.142], [0.238, -0.138], [0.23, -0.12], [0.2, -0.1]]));
   add(m.carbon, black, lathe([[0, -0.125], [0.2, -0.13], [0.2, -0.1]], 32));
   // The rim edge stands proud of a dished cover.
@@ -706,7 +750,7 @@ function wheelModel(m: Finishes) {
   add(m.enamel, orange, lathe([[0.0355, 0.1305], [0.027, 0.1305]], 24));
   finish();
   const map = painted(1024, 1024, ctx => {
-    const metre = 1024 / 0.7;
+    const metre = 1024 / 0.74;
     ctx.translate(512, 512);
     const ring = (radius: number, width: number, color: string, from = 0, to = Math.PI * 2) => {
       ctx.strokeStyle = color;
@@ -726,8 +770,11 @@ function wheelModel(m: Finishes) {
       ctx.fill();
       ctx.restore();
     }
-    // Compound band, broken by the lettering.
-    for (const start of [0, Math.PI]) ring(0.318, 0.0055, '#d9b21f', start - 0.72, start + 0.72);
+    // Soft-compound band, broken by the lettering.
+    for (const start of [0, Math.PI]) {
+      ring(0.322, 0.014, '#d8201f', start - 0.8, start + 0.8);
+      ring(0.262, 0.004, '#d8201f', start - 0.8, start + 0.8);
+    }
     ctx.fillStyle = '#cfd0c8';
     ctx.font = `italic 900 ${0.043 * metre}px Arial`;
     ctx.textAlign = 'center';
@@ -747,7 +794,7 @@ function wheelModel(m: Finishes) {
   const face = mergeGeometries([lathe(cover), lathe(sidewall.slice().reverse()).toNonIndexed()]
     .map(g => g.index ? g.toNonIndexed() : g))!;
   const p = face.attributes.position, uv = face.attributes.uv;
-  for (let i = 0; i < p.count; i++) uv.setXY(i, 0.5 - p.getZ(i) / 0.7, 0.5 + p.getY(i) / 0.7);
+  for (let i = 0; i < p.count; i++) uv.setXY(i, 0.5 - p.getZ(i) / 0.74, 0.5 + p.getY(i) / 0.74);
   model.add(new T.Mesh(face, new T.MeshStandardMaterial({
     map, alphaTest: 0.45, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   })));
@@ -761,46 +808,60 @@ export function vehicle() {
   bodywork(parts, m);
   const drs = aerodynamics(shell, parts, m);
   const cockpitParts = cockpit(shell, parts, m);
-  const model = wheelModel(m);
   const wheels: { pivot: T.Group; roll: T.Group; front: boolean }[] = [];
-  for (const x of [-0.83, 0.83]) {
-    const s = Math.sign(x);
-    for (const z of [-1.61, 1.53]) {
-      const front = z < 0;
+  for (const front of [true, false]) {
+    // 305 mm and 405 mm tyres, flush with a car 2 m wide.
+    const halfWidth = front ? .1525 : .2025, track = 1 - halfWidth, z = front ? axles.front : axles.rear;
+    const model = wheelModel(m, halfWidth);
+    for (const s of [-1, 1]) {
       const pivot = new T.Group(), roll = new T.Group();
       const wheel = model.clone();
       if (s < 0) wheel.rotation.y = Math.PI;
       roll.add(wheel);
       pivot.add(roll);
-      pivot.position.set(x, 0.35, z);
+      pivot.position.set(s * track, wheelRadius, z);
       shell.add(pivot);
       wheels.push({ pivot, roll, front });
 
-      // Brake drum and duct inside the rim, and the winglet over the front tyre.
-      const upright = assembly(pivot), inward = (d: number) => -s * d;
-      upright.add(m.carbon, black, rod([inward(0.09), 0, 0], [inward(0.155), 0, 0], 0.196, 0.17));
-      upright.add(m.carbon, graphite, loft([[-0.2, inward(0.18), 0, 0.03, 0.1], [0, inward(0.17), 0, 0.045, 0.13], [0.16, inward(0.16), 0, 0.02, 0.09]], 0.6));
+      // Brake drum and duct inside the rim.
+      const upright = assembly(pivot), inward = (d: number) => -s * (d + halfWidth - .152), hub = track - halfWidth - .01;
+      upright.add(m.carbon, black, rod([inward(0.09), 0, 0], [inward(0.158), 0, 0], 0.205, 0.18));
+      upright.add(m.carbon, graphite, loft([[-0.22, inward(0.185), 0, 0.03, 0.11], [0, inward(0.175), 0, 0.045, 0.14], [0.16, inward(0.16), 0, 0.02, 0.1]], 0.6));
       if (front) {
-        for (let i = 0; i < 9; i++) {
-          const a = -0.62 + i * 0.12, r = 0.378;
-          upright.add(m.carbon, black, new T.BoxGeometry(0.05, 0.004, r * 0.125)
-            .rotateX(a).translate(inward(0.145), r * Math.cos(a), r * Math.sin(a)));
+        // Wake deflector curving over the inner half of the tyre.
+        const r = .386, w = .042;
+        upright.add(m.carbon, black, new T.LatheGeometry([[r, w], [r, -w], [r + .006, -w], [r + .006, w], [r, w]]
+          .map(([y, x]) => new T.Vector2(y, x)), 40, -.8 - Math.PI / 2, 1.3).rotateZ(-Math.PI / 2).translate(inward(.12), 0, 0));
+        upright.add(m.carbon, black, rod([inward(0.175), 0.1, 0], [inward(0.15), 0.392, -0.03], 0.009, 0.006, 5));
+      } else {
+        // Cascade of winglets on the inner face of the rear drum.
+        for (let i = 0; i < 6; i++) {
+          upright.add(m.carbon, black, new T.BoxGeometry(.075, .004, .13 - .008 * i).rotateX(-.35 - .05 * i)
+            .translate(inward(.2), -.18 + i * .075, .13 - Math.abs(i - 2.5) * .012));
         }
-        upright.add(m.carbon, black, rod([inward(0.17), 0.12, 0], [inward(0.17), 0.377, -0.04], 0.008, 0.005, 4));
+        upright.add(m.carbon, black, new T.BoxGeometry(.004, .42, .1).translate(inward(.238), .01, .13));
       }
       upright.finish();
 
       // Faired wishbones, push or pull rod, track rod and rear half-shaft.
-      for (const level of [0.225, 0.46]) {
+      const arm = (from: Point, to: Point, radius = .009, chord = 4.4) =>
+        parts.add(m.carbon, black, rod([s * from[0], from[1], z + from[2]], [s * to[0], to[1], z + to[2]], radius, radius * .9, chord));
+      if (front) {
         for (const end of [-1, 1]) {
-          const anchorZ = z + (front ? end * 0.25 + 0.12 : end * 0.25 - 0.1);
-          const height = front ? (level < 0.3 ? 0.33 : 0.46) : level - 0.04;
-          parts.add(m.carbon, black, rod([s * 0.06, height, anchorZ], [s * 0.7, level, z + end * 0.03], 0.0085, 0.0075, 3.6));
+          arm([.17, .52 + .02 * end, end * .24 + .12], [hub, .5, end * .03]);
+          arm([.15, .335, end * .26 + .14], [hub, .225, end * .03]);
         }
+        arm([hub, .26, .02], [.17, .535, .06], .01, 2.6);
+        arm([.17, .43, -.17], [hub, .4, -.13], .008, 3.4);
+      } else {
+        for (const end of [-1, 1]) {
+          arm([.075, .43, end * .22 - .12], [hub, .5, end * .03]);
+          arm([.09, .27, end * .25 - .1], [hub, .235, end * .03]);
+        }
+        arm([hub, .47, 0], [.08, .27, -.09], .01, 2.6);
+        arm([.08, .3, .16], [hub, .33, .14], .008, 3.4);
+        arm([.076, .34, 0], [hub, wheelRadius, 0], .027, 1.6);
       }
-      parts.add(m.carbon, black, rod([s * 0.68, front ? 0.25 : 0.44, z], [s * 0.08, front ? 0.49 : 0.25, z - 0.07], 0.009, 0.009, 2.4));
-      parts.add(m.carbon, black, rod([s * 0.07, 0.35, z - 0.12], [s * 0.7, 0.35, z - 0.12], 0.008, 0.008, 3));
-      if (!front) parts.add(m.carbon, black, rod([s * 0.076, 0.33, z], [s * 0.72, 0.35, z], 0.026, 0.026, 1.6));
     }
   }
   parts.finish();
@@ -809,9 +870,9 @@ export function vehicle() {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const dx = Math.abs((x / (size - 1) - 0.5) * 3);
-      const z = (0.5 - y / (size - 1)) * 5.5;
-      const body = Math.hypot(dx / 1.14, z / 2.42);
-      const tread = Math.hypot((dx - 0.83) / 0.235, (Math.abs(z + 0.04) - 1.57) / 0.255);
+      const z = (0.5 - y / (size - 1)) * 6.4;
+      const body = Math.hypot(dx / 1.14, (z + .2) / 2.75), middle = (axles.front + axles.rear) / 2;
+      const tread = Math.hypot((dx - (z < middle ? .85 : .8)) / (z < middle ? .235 : .285), (Math.abs(z - middle) - 1.8) / 0.26);
       const shade = Math.max(0.66 * (1 - T.MathUtils.smoothstep(body, 0.46, 1)),
         1 - T.MathUtils.smoothstep(tread, 0.24, 1));
       alpha[(y * size + x) * 4 + 1] = Math.round(255 * shade);
@@ -820,7 +881,7 @@ export function vehicle() {
   const opacity = new T.DataTexture(alpha, size, size);
   opacity.minFilter = opacity.magFilter = T.LinearFilter;
   opacity.needsUpdate = true;
-  const contact = new T.Mesh(new T.PlaneGeometry(3, 5.5).rotateX(-Math.PI / 2),
+  const contact = new T.Mesh(new T.PlaneGeometry(3, 6.4).rotateX(-Math.PI / 2),
     new T.MeshBasicMaterial({ color: '#0a0c11', alphaMap: opacity, transparent: true, opacity: 0.8, depthWrite: false }));
   contact.position.y = 0.024;
   root.add(contact);

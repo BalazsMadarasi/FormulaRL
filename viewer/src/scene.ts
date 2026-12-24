@@ -8,7 +8,7 @@ import { skyDome, sunDirection, texturesReady } from './materials';
 import { gradeApron, gridNumbers, gridPaint, hairpinBarrier, paddock, pitPavement, pitStraight } from './pit';
 import type { Replay, ReplayFrame } from './replay';
 import { matchesSpa, runoffWeights, spaKerbs } from './spa';
-import { vehicle } from './vehicle';
+import { vehicle, wheelRadius } from './vehicle';
 
 interface Kerb {
   width?: number;
@@ -534,7 +534,7 @@ export async function loadScene() {
     car.drs.rotation.x = 0.6 * (frame.values.drs ?? 0);
     for (const { pivot, roll, front } of car.wheels) {
       if (front) pivot.rotation.y = frame.values.steering ?? 0;
-      roll.rotation.x = (-frame.distance / 0.35) % (2 * Math.PI);
+      roll.rotation.x = (-frame.distance / wheelRadius) % (2 * Math.PI);
     }
   }
 
