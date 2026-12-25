@@ -5,6 +5,17 @@
 # shows those laps in the order of the drivers, then the laps listed here.
 
 [drivers.learned]
+name = "Generalized policy, 26 circuits"
+checkpoint = "outputs/limit/banked/multi26-grip/checkpoints/distilled"
+
+# The same policy told what the car reveals about the grip. A predictive controller takes
+# over while it is too fast or drifting out.
+[drivers.learned-adaptive]
+name = "Adaptive policy"
+checkpoint = "outputs/limit/banked/multi26-grip/checkpoints/distilled"
+adaptive = true
+
+[drivers.learned-twelve]
 name = "Generalized policy, 12 circuits"
 checkpoint = "outputs/limit/banked/multi12/checkpoints/distilled"
 
@@ -21,7 +32,8 @@ circuits = ["spa"]
 [drivers.numerical]
 name = "Numerical driver"
 
-# Estimates grip while driving and starts from the faster plan of a circuit.
+# Estimates grip while driving and starts from the faster plan of a circuit. It expects
+# a poor road, so a first lap is slower than the next ones.
 [drivers.adaptive]
 name = "Adaptive driver"
 adaptive = true

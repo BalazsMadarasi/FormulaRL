@@ -51,8 +51,13 @@ class Driver:
     id: str
     name: str
     checkpoint: Path | None = None  # Without one a numerical controller drives.
-    adaptive: bool = False
+    adaptive: bool = False  # With a checkpoint, the policy drives for believed grip.
     circuits: tuple[str, ...] | None = None  # The only ones it can drive, if limited.
+
+    def plan(self, circuit: Circuit) -> Path:
+        """The numerical adaptive driver can use a faster plan than the others."""
+        fast = self.adaptive and self.checkpoint is None
+        return (fast and circuit.fast_plan) or circuit.plan
 
     def drives(self, circuit: Circuit) -> bool:
         return self.circuits is None or circuit.id in self.circuits
@@ -108,28 +113,37 @@ def make_env(circuit: Circuit):
 
 def make_policy(driver: Driver, circuit: Circuit, env) -> Callable:
     """Action of a driver from the observation and public state of ``env``."""
-    if driver.checkpoint is None:
-        from formularl.adaptive_driver import AdaptiveDriver
-        from formularl.batch_env import BatchDynamics
+    policy = None
+    if driver.checkpoint is not None:
+        from formularl.training import load_policy
+
+        model, normalizer = load_policy(driver.checkpoint, device="cpu")[:2]
+
+        def policy(observation):
+            normal = normalizer.normalize_obs(observation)
+            return model.predict(normal, deterministic=True)[0]
+
+        if not driver.adaptive:
+            return lambda observation, _: policy(observation)
+    from formularl.batch_env import BatchDynamics
+
+    dynamics = BatchDynamics(env.track, env.parameters, env.road)
+    if not driver.adaptive:
         from formularl.limit_controller import LimitController
-        from formularl.spa_racing_plan import RacingPlan
 
-        dynamics = BatchDynamics(env.track, env.parameters, env.road)
-        if driver.adaptive:
-            path = circuit.fast_plan or circuit.plan
-            controller = AdaptiveDriver(dynamics, RacingPlan.load(path), path)
-        else:
-            controller = LimitController(dynamics, env.racing_plan)
+        controller = LimitController(dynamics, env.racing_plan)
         return lambda _, info: controller.action(info)
-    from formularl.training import load_policy
+    from formularl.adaptive_driver import AdaptiveDriver
+    from formularl.spa_racing_plan import RacingPlan
 
-    model, normalizer = load_policy(driver.checkpoint, device="cpu")[:2]
-
-    def act(observation, _):
-        normal = normalizer.normalize_obs(observation)
-        return model.predict(normal, deterministic=True)[0]
-
-    return act
+    path = driver.plan(circuit)
+    adaptive = AdaptiveDriver(
+        dynamics,
+        RacingPlan.load(path),
+        path,
+        policy=policy,
+    )
+    return lambda observation, info: adaptive.action(info, observation)
 
 
 def flying_start(env, station_m: float) -> dict:

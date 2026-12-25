@@ -16,7 +16,7 @@ Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The launcher uses the exist
 
 The exporter writes road meshes, terrain, the selected replay, a mipmapped aerial atlas source, tree instances and a manifest to the ignored `viewer/public/data` directory. Run the same command after changing the default replay or updating the local source cache. The manifest lists available assets and their coverage. `--dtm-dir` and `--scenery-dir` select alternate local source folders. Use `--no-scenery` for the plain DTM, `--no-terrain` for just the road and replay, or `--output outputs/spa_viewer/export-check` for a separate export.
 
-The page shows one circuit at a time. `configs/circuits.toml` lists circuits, drivers and the laps to show. The drivers are a generalized policy trained on twelve circuits, an earlier one trained on seven, a specialist that only drives Spa, the numerical driver and the adaptive driver. To add a circuit, give it an entry with a map area, download its elevation and map data, record a lap per driver and export it. Spa keeps its own richer scenery and does not need the first command.
+The page shows one circuit at a time. `configs/circuits.toml` lists circuits, drivers and the laps to show. The drivers are a generalized policy trained on 26 circuits, the same policy adapting to the grip it finds, earlier ones trained on twelve and seven, a specialist that only drives Spa, the numerical driver and the adaptive driver. To add a circuit, give it an entry with a map area, download its elevation and map data, record a lap per driver and export it. Spa keeps its own richer scenery and does not need the first command.
 
 ```powershell
 & .\.venv\Scripts\python.exe -m scripts.acquire_circuit silverstone
@@ -28,7 +28,7 @@ The page shows one circuit at a time. `configs/circuits.toml` lists circuits, dr
 
 ## Live simulation
 
-`python -m scripts.live_server` simulates laps for the page on this computer. It serves the production build at [http://127.0.0.1:8765](http://127.0.0.1:8765), and the development page forwards to it when both run. Without it the page only offers replays. Pick Live simulation, a driver and a road, then Start. The driver is not told that the road has less grip. One lap runs at a time, and stopping it or closing the page ends it. The server only answers this computer. The adaptive driver needs a minute or two the first time on a circuit, and its look ahead can briefly run slower than real time.
+`python -m scripts.live_server` simulates laps for the page on this computer. It serves the production build at [http://127.0.0.1:8765](http://127.0.0.1:8765), and the development page forwards to it when both run. Without it the page only offers replays. Pick Live simulation, a driver and a road, then Start. The driver is not told that the road has less grip. One lap runs at a time, and stopping it or closing the page ends it. The server only answers this computer. The adaptive drivers need a minute or two the first time on a circuit, and their look ahead can briefly run slower than real time. They expect a poor road, so their first lap is slower than a dry road allows.
 
 ## Controls
 

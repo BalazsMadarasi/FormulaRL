@@ -21,6 +21,10 @@ def test_registry_lists_complete_circuits_and_drivers():
     assert {"learned", "learned-seven", "numerical", "adaptive"} <= drivers.keys()
     assert drivers["learned-spa"].drives(circuits["spa"])
     assert not drivers["learned-spa"].drives(circuits["silverstone"])
+    # A policy keeps the plan that its observations describe.
+    spa = circuits["spa"]
+    assert drivers["adaptive"].plan(spa) == spa.fast_plan != spa.plan
+    assert drivers["learned-adaptive"].plan(spa) == spa.plan
     with pytest.raises(ValueError, match="Unknown circuit"):
         load_circuit("nowhere")
 

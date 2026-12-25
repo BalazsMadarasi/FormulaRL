@@ -40,7 +40,7 @@ def record(job) -> str:
         "checkpoint": driver.checkpoint and driver.checkpoint.as_posix(),
         "episodes": [episode],
         "provenance": {"racing_plan": str(circuit.plan)},
-        "driven_plan": str((driver.adaptive and circuit.fast_plan) or circuit.plan),
+        "driven_plan": str(driver.plan(circuit)),
     }
     (output / "evaluation.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
