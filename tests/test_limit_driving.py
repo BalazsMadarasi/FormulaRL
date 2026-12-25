@@ -11,7 +11,7 @@ from scipy.interpolate import CubicSpline
 from formularl import adaptive_driver
 from formularl.adaptive_driver import AdaptiveDriver
 from formularl.batch_env import OUTCOMES, BatchDynamics, BatchSpaEnv
-from formularl.driving_env import FormulaDrivingEnv
+from formularl.driving_env import SPA_PLAN_OBSERVATION_FIELDS, FormulaDrivingEnv
 from formularl.limit_controller import LimitController
 from formularl.limit_imitation import Fleet, mirror_map
 from formularl.spa_minimum_time import (
@@ -352,17 +352,27 @@ def test_every_station_of_a_hairpin_has_a_trim(tmp_path):
         assert not np.isin(outcome, (3, 4, 5, 6, 7)).any()
 
 
-def test_adaptive_driver_finds_poor_grip_and_drives_for_it(
-    track, plan, tmp_path_factory, monkeypatch
-):
-    monkeypatch.setattr(adaptive_driver, "CACHE", tmp_path_factory.mktemp("cache"))
+@pytest.fixture(scope="module")
+def adaptive(track, plan, tmp_path_factory):
+    """An adaptive driver of the nominal car, with its library solved once."""
     path = next(
         file
         for file in tmp_path_factory.getbasetemp().glob("plan*/tyre-93/plan.npz")
         if RacingPlan.load(file).metadata["plan_sha256"] == plan.metadata["plan_sha256"]
     )
     env = FormulaDrivingEnv(track, racing_plan=plan)
-    driver = AdaptiveDriver(BatchDynamics(track, env.parameters, env.road), plan, path)
+    dynamics = BatchDynamics(track, env.parameters, env.road)
+    cache, adaptive_driver.CACHE = (
+        adaptive_driver.CACHE,
+        tmp_path_factory.mktemp("cache"),
+    )
+    yield lambda **options: AdaptiveDriver(dynamics, plan, path, **options)
+    adaptive_driver.CACHE = cache
+
+
+def test_adaptive_driver_finds_poor_grip_and_drives_for_it(track, plan, adaptive):
+    env = FormulaDrivingEnv(track, racing_plan=plan)
+    driver = adaptive()
     times = []
     for grip in (1.0, 0.85):
         env.road = replace(env.road, grip=grip)
@@ -375,6 +385,79 @@ def test_adaptive_driver_finds_poor_grip_and_drives_for_it(
         assert driver.grip[0] == pytest.approx(grip, abs=0.03)
         times.append(info["lap_time_s"])
     assert times[1] > times[0] + 0.5
+
+
+def _laps(track, plan, driver, count, noise=0.0, car=None):
+    """One car over some laps, and what the driver believed at every decision."""
+    env = FormulaDrivingEnv(track)
+    batch = BatchSpaEnv(track, car or env.parameters, env.road, 1, plan=plan)
+    start = (0.0, *plan.course(0.0)[:1], 0.0, 0.9 * np.sqrt(plan.speed_squared[0]))
+    batch.place(np.arange(1), *(np.array([float(value)]) for value in start))
+    batch.goal[:] = count * track.length_m
+    rng, seen, outcome = np.random.default_rng(0), [], np.zeros(1, dtype=int)
+    while not outcome.any():
+        state = batch.state + noise * rng.normal(size=(7, 1))
+        action = driver.act(state, batch.point)
+        seen.append((batch.progress[0], driver.grip[0]))
+        outcome = batch.advance(action)[1]
+    return OUTCOMES[outcome[0]], np.array(seen)
+
+
+def test_adaptive_driver_remembers_a_slippery_stretch(track, plan, adaptive):
+    slippery = copy(track)
+    begin, stop = 0.45 * track.length_m, 0.6 * track.length_m
+    slippery.grip_patches = ((begin, stop, 0.85),)
+    driver = adaptive()
+    outcome, seen = _laps(slippery, plan, driver, 2)
+    assert outcome == "lap_complete"
+    place = np.mod(seen[:, 0], track.length_m)
+    inside = (place > begin + 60) & (place < stop - 20)
+    assert np.median(seen[inside, 1]) == pytest.approx(0.85, abs=0.04)
+    # Ahead of the stretch the driver now expects it, and full grip before it.
+    nodes = driver.controller.nodes
+    ahead = driver.belief.ahead(np.array([begin - 100]), nodes)[0]
+    assert ahead[int(150 / adaptive_driver.NODE_M)] < 0.92 < ahead[0]
+    driver.controller.expect(np.array([begin - 100]), ahead[None])
+    assert driver.controller.cut.min() < 0.999
+
+
+def test_controller_takes_over_from_a_policy_in_trouble(track, plan, adaptive):
+    env = FormulaDrivingEnv(track)
+    cars = BatchSpaEnv(track, env.parameters, env.road, 2, plan=plan)
+    cars.reset()
+    pose = np.zeros(2), np.full(2, plan.offset[0]), np.zeros(2)
+    cars.place(
+        np.arange(2), *pose, np.sqrt(plan.speed_squared[0]) * np.array([0.8, 1.2])
+    )
+    seen = []
+
+    def policy(observation):
+        seen.append(observation)
+        return np.full((2, 2), 0.123)
+
+    observation = cars.observe()
+    actions = []
+    for driver in (adaptive(), adaptive(policy=policy)):
+        driver.reset(2)
+        actions.append(driver.act(cars.state, cars.point, observation))
+    np.testing.assert_allclose(actions[1][0], 0.123)
+    np.testing.assert_array_equal(actions[1][1], actions[0][1])
+    # Before it knows the road, the driver asks the policy for less than the plan.
+    target = SPA_PLAN_OBSERVATION_FIELDS.index("plan_target_speed")
+    assert (seen[0][:, target] < observation[:, target]).all()
+
+
+def test_adaptive_driver_tells_soft_tyres_and_noise_from_poor_grip(
+    track, plan, adaptive
+):
+    noise = np.array([0.03, 0.03, 0.002, 0.08, 0.08, 0.006, 0.001])
+    car = adaptive_driver._with_stiffness(VehicleParameters(), 0.8)
+    for options in ({"car": car}, {"noise": noise[:, None]}):
+        exact = "noise" not in options
+        driver = adaptive(sensor_noise=None if exact else noise)
+        outcome, seen = _laps(track, plan, driver, 1, **options)
+        assert outcome == "lap_complete"
+        assert np.median(seen[len(seen) // 2 :, 1]) > 0.97
 
 
 def test_line_start_and_steering_limit(track):
