@@ -34,6 +34,8 @@ RICCATI_STEPS = 160
 # Front slip limit, in units of peak force over stiffness. tanh(2.3) is 0.98.
 PEAK_SLIP = 2.3
 TRIM_STEPS = 20
+# Share of peak force at which the starting slip angles of a trim are cut off.
+FIRST_TRIM_USE = 0.97
 # Slow down when the drift predicted this far ahead takes these shares of the room
 # between the planned line and the nearest edge: none at the first, all at the second.
 DRIFT_PREVIEW_S = 0.5
@@ -41,6 +43,9 @@ DRIFT_SHARES = (0.4, 0.8)
 LIFT_MPS2 = 12.0
 # Slowing down stops helping well below the planned speed.
 LIFT_SPEEDS = (0.6, 0.8)
+# A car too fast for its corner cannot hold the line with cornering force alone. From
+# this overspeed on, a growing share of tyre force brakes, up to a largest share.
+SPLIT_FROM, SPLIT_GAIN, SPLIT_MOST = 0.03, 4.0, 0.8
 CHUNK = 2048
 
 
@@ -117,7 +122,7 @@ class LimitController:
         return x - ty * offset, y + tx * offset, heading
 
     def _build(self) -> None:
-        p, dyn = self.dynamics.parameters, self.dynamics
+        dyn = self.dynamics
         n, m = len(self.station), len(LEVELS)
         station = np.repeat(self.station, m)
         planned = np.sqrt(
@@ -145,14 +150,12 @@ class LimitController:
             slope = (np.roll(table, -1, 0) - np.roll(table, 1, 0)) / (2 * self.spacing)
             return slope.ravel() * speed
 
-        trim = np.zeros((4, n * m))  # lateral velocity, heading offset, steer, pedal
-        trim[2] = np.arctan(p.wheelbase_m * curvature)
+        # Trims are lateral velocity, heading offset, steer and pedal.
         slip_rate = np.zeros(n * m)
         for _ in range(3):
             yaw = speed * curvature - slip_rate
-            trim = self._trim(
-                trim, x, y, heading, speed, yaw, along(yaw), acceleration, point
-            )
+            motion = x, y, heading, speed, yaw, along(yaw), acceleration, point
+            trim = self._trim(self._first_trim(*motion), *motion)
             slip_rate = along(np.arcsin(np.clip(trim[0] / speed, -0.5, 0.5)))
         yaw = speed * curvature - slip_rate
         self.trim = np.stack((trim[1], trim[0], yaw, trim[2]), axis=-1).reshape(n, m, 4)
@@ -216,6 +219,49 @@ class LimitController:
             )
             low, high = np.where(good, middle, low), np.where(good, high, middle)
         return low
+
+    def _first_trim(
+        self, x, y, heading, speed, yaw, yaw_rate, acceleration, point
+    ) -> Array:
+        """Trim from inverted tyre curves, close enough for Newton to converge.
+
+        Started without slip, the solve stalls at the kink of the force ellipse or
+        ends at full lock. In hairpins that left most stations without a trim.
+        """
+        p, dyn = self.dynamics.parameters, self.dynamics
+        zero = np.zeros_like(speed)
+        straight = np.stack((x, y, heading, speed, zero, zero, zero))
+        wing = dyn.wing_open(point.station, acceleration)
+        coast, _ = dyn.rates(straight, zero, point.height, wing)
+        demand = p.mass_kg * (acceleration - coast[3])
+        drive = np.minimum(p.max_drive_force_n, p.max_wheel_power_w / speed)
+        side = self._line(np.repeat(self.station, len(LEVELS)))[2] * speed**2
+        lateral = p.mass_kg * (side - coast[4])
+        moment = p.yaw_inertia_kg_m2 * yaw_rate / p.wheelbase_m
+        share = p.static_front_fraction
+        forces = share * lateral + moment, (1 - share) * lateral - moment
+        drag = 0.0
+        for _ in range(3):
+            force = demand + drag
+            pedal = np.where(force > 0, force / drive, force / p.max_brake_force_n)
+            pedal = np.clip(pedal, -1, 1)
+            _, axles = dyn.rates(straight, pedal, point.height, wing)
+            slips = []
+            for tyre, load, needed in (
+                (p.front_tyre, axles.front_load, forces[0]),
+                (p.rear_tyre, axles.rear_load, forces[1]),
+            ):
+                peak = np.maximum(dyn._peak(tyre, load), 1.0)
+                used = np.clip(needed / peak, -FIRST_TRIM_USE, FIRST_TRIM_USE)
+                slips.append(
+                    peak * np.arctanh(used) / tyre.cornering_stiffness_n_per_rad
+                )
+            drag = sum(np.abs(f * np.sin(a)) for f, a in zip(forces, slips))
+        v = p.rear_axle_distance_m * yaw - speed * np.tan(slips[1])
+        v = np.clip(v, -0.3 * speed, 0.3 * speed)
+        u = np.sqrt(speed**2 - v**2)
+        steer = np.arctan2(v + p.front_axle_distance_m * yaw, u) + slips[0]
+        return np.stack((v, -np.arcsin(v / speed), np.clip(steer, -0.34, 0.34), pedal))
 
     def _trim(
         self, z, x, y, heading, speed, yaw, yaw_rate, acceleration, point
@@ -410,27 +456,34 @@ class LimitController:
         # the tyres can hold instead of with full lock.
         error[:, 0] = 1.5 * np.tanh(error[:, 0] / 1.5)
         steering = row[:, 4] - (row[:, 5:] * error).sum(axis=1)
-        steering = self._within_peak(state, point, steering)
+        split = np.clip(
+            SPLIT_GAIN * (speed / planned - 1 - SPLIT_FROM), 0.0, SPLIT_MOST
+        )
+        steering = self._within_peak(state, point, steering, split)
         steering = np.clip(
             steering, -p.max_steering_angle_rad, p.max_steering_angle_rad
         )
-        pedal = self._pedal(state, point, speed, steering)
+        pedal = self._pedal(state, point, speed, steering, split)
         return np.column_stack((steering / p.max_steering_angle_rad, pedal)).astype(
             np.float32
         )
 
-    def _within_peak(self, state, point, steering) -> Array:
-        """Limit front slip to the angle beyond which the tyre gives no more force."""
+    def _within_peak(self, state, point, steering, split) -> Array:
+        """Limit front slip to the angle beyond which the tyre gives no more force.
+
+        ``split`` is the share of tyre force that brakes and is missing for cornering.
+        """
         p, dyn = self.dynamics.parameters, self.dynamics
         free = np.zeros_like(state[3])
         wing = dyn.wing_open(point.station, free)
         _, forces = dyn.rates(state, free, point.height, wing)
         travel = np.arctan2(state[4] + p.front_axle_distance_m * state[5], state[3])
         peak = dyn._peak(p.front_tyre, forces.front_load)
-        slip = PEAK_SLIP * peak / p.front_tyre.cornering_stiffness_n_per_rad
+        most = np.arctanh(np.tanh(PEAK_SLIP) * np.sqrt(1 - split**2))
+        slip = most * peak / p.front_tyre.cornering_stiffness_n_per_rad
         return np.clip(steering, travel - slip, travel + slip)
 
-    def _pedal(self, state, point, speed, steering) -> Array:
+    def _pedal(self, state, point, speed, steering, split) -> Array:
         p, dyn = self.dynamics.parameters, self.dynamics
         target, planned = self._target(point.station + speed * self.speed_preview_s)
         acceleration = planned + self.speed_gain * (target - speed)
@@ -471,15 +524,15 @@ class LimitController:
             # Budget with the axle loads that this pedal force itself creates.
             shift = p.cg_height_m / p.wheelbase_m * force
             front = np.clip(forces.front_load - shift, 0.0, total)
-            spare = []
+            spare, whole = [], []
             for (tyre, linear), load in zip(axles, (front, total - front)):
                 peak = np.maximum(dyn._peak(tyre, load), 1e-9)
                 used = np.tanh(linear / peak)
+                whole.append(tyre.longitudinal_grip_ratio * peak)
                 spare.append(
-                    tyre.longitudinal_grip_ratio
-                    * peak
-                    * np.sqrt(np.maximum(self.fraction**2 - used**2, 0))
+                    whole[-1] * np.sqrt(np.maximum(self.fraction**2 - used**2, 0))
                 )
+            spare = [np.maximum(a, split * b) for a, b in zip(spare, whole)]
             braking = np.minimum(spare[0] / share, spare[1] / (1 - share))
             force = np.clip(demand, -braking, np.minimum(spare[1], drive))
         return np.clip(

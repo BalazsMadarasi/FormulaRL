@@ -61,14 +61,19 @@ KERBS = {
     ids=["closed", "drs", "banked-kerbs"],
 )
 def track(request):
-    zones, banked = request.param
-    angle = np.linspace(0, 2 * pi, 4001)
-    x, y = 260 * np.cos(angle), 110 * np.sin(angle)
+    return oval(*request.param)
+
+
+def oval(zones=(), banked=False, length=260, width=110, start=0.0):
+    angle = start + np.linspace(0, 2 * pi, 4001)
+    x, y = length * np.cos(angle), width * np.sin(angle)
     arc = np.r_[0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
     station = np.linspace(0, arc[-1], 401)
     angle = np.interp(station, arc, angle)
     positions = np.c_[
-        260 * np.cos(angle), 110 * np.sin(angle), 3 * np.sin(angle) + np.cos(3 * angle)
+        length * np.cos(angle),
+        width * np.sin(angle),
+        3 * np.sin(angle) + np.cos(3 * angle),
     ]
     profiles = np.c_[6 + np.cos(angle), -6 + 0.5 * np.sin(angle), 0 * angle]
     if banked:
@@ -296,6 +301,30 @@ def test_limit_controller_drives_the_optimized_plan(track, plan):
     assert peak > 0.93
     # The only allowance over the flying plan is the 15 m/s launch.
     assert info["lap_time_s"] < plan.cumulative_time[-1] + 3.0
+
+
+def test_every_station_of_a_hairpin_has_a_trim(tmp_path):
+    """A stalled solve leaves gains that are noise and lose the car in the corner."""
+    track = oval(length=170, width=55, start=pi / 2)
+    env = FormulaDrivingEnv(track)
+    plan = minimum_time_plan(
+        track,
+        env.parameters,
+        env.road,
+        0.95,
+        tmp_path / "plan",
+        settings=MinimumTimeSettings(iterations=6),
+    )
+    assert np.abs(plan.curvature).max() > 0.04
+    batch = BatchSpaEnv(track, env.parameters, env.road, 16, plan=plan)
+    driver = LimitController(batch.dynamics, plan)
+    assert driver.trim_residual.max() < 0.05
+    batch.seed(4)
+    batch.reset()
+    outcome = np.zeros(16, dtype=int)
+    while (outcome == 0).all():
+        outcome = batch.advance(driver.act(batch.state, batch.point))[1]
+        assert not np.isin(outcome, (3, 4, 5, 6, 7)).any()
 
 
 def test_adaptive_driver_finds_poor_grip_and_drives_for_it(
