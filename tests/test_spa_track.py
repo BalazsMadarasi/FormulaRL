@@ -337,7 +337,13 @@ def test_elevation_raster_gives_height_and_crossfall(tmp_path):
     lon, lat = to_degrees.transform(*np.vstack((placed, placed[:1])).T)
     way = [{"lon": a, "lat": b} for a, b in zip(lon, lat)]
     osm = tmp_path / "osm.json"
-    osm.write_text(json.dumps({"elements": [{"geometry": way}]}))
+    raceway = {"highway": "raceway"}
+    karts = [{"lon": p["lon"] + 0.002, "lat": p["lat"]} for p in way]
+    ways = [
+        {"geometry": way, "tags": raceway},
+        {"geometry": karts, "tags": {**raceway, "sport": "karting"}},
+    ]
+    osm.write_text(json.dumps({"elements": ways}))
     # One metre cells on a 2% hillside, 3% lower towards the inside of the lap.
     x, y = np.meshgrid(np.arange(467250.5, 467750), np.arange(242149.5, 241650, -1))
     cells = np.c_[x.ravel(), y.ravel()]

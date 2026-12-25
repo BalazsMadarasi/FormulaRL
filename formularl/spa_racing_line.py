@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from math import ceil
 
 import numpy as np
-from scipy.optimize import minimize
-from scipy.sparse import csr_matrix
+from scipy.optimize import linprog, minimize
+from scipy.sparse import bmat, csr_matrix, eye
 from scipy.spatial import cKDTree
 
 from formularl.spa_track import SpaTrack
@@ -208,6 +208,33 @@ class StationGrid:
         if np.any(low > high):
             raise ValueError("The chosen spline support has an empty planning corridor")
         return low, high
+
+
+def smoothest_line(grid, footprint):
+    """Coefficients of the least bent offset spline inside the sampled corridor.
+
+    Unlike ``coefficient_bounds`` this needs no width that all four knots share, so
+    it also starts the optimizer where a narrow road moves across its reference.
+    """
+    lower, upper = grid.corridor(footprint)
+    basis, count = grid.basis[0], grid.basis[0].shape[1]
+    bend = eye(count) * -2 + sum(
+        csr_matrix((np.ones(count), (np.arange(count), (np.arange(count) + k) % count)))
+        for k in (-1, 1)
+    )
+    slack = eye(count)
+    result = linprog(
+        np.r_[np.zeros(count), np.ones(count)],
+        A_ub=bmat(
+            [[basis, None], [-basis, None], [bend, -slack], [-bend, -slack]], "csr"
+        ),
+        b_ub=np.r_[upper, -lower, np.zeros(2 * count)],
+        bounds=[(None, None)] * count + [(0, None)] * count,
+        method="highs",
+    )
+    if result.x is None:
+        raise ValueError("The road is too narrow for the car and its margins")
+    return result.x[:count]
 
 
 def minimum_curvature(grid, bounds, iterations):

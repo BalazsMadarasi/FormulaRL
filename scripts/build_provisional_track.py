@@ -40,8 +40,10 @@ MAX_PASSES = 40
 EDGE_SMOOTHING_M = 6.0
 # The published centreline has kinks between its 5 m points. Offsets are measured
 # from a smooth curve instead, which leaves the edges where they were published.
-REFERENCE_SMOOTHING_M = 15.0
+# A narrow chicane can put that curve off the road, so smaller scales are tried then.
+REFERENCE_SMOOTHING_M = (15.0, 10.0, 7.0, 5.0)
 SURFACE_SMOOTHING_M = 4.0
+OTHER_SPORTS = ("karting", "motor;motocross", "motocross")
 
 
 def closed_path(points: np.ndarray) -> np.ndarray:
@@ -160,15 +162,18 @@ def published_road(path: np.ndarray, table: np.ndarray):
         for i in (3, 2)
     )
     lines = [road[:, :2] + normals(road) * w[:, None] for w in (left, -right)]
-    smooth = closed_path(
-        gaussian_filter1d(road, REFERENCE_SMOOTHING_M / STEP_M, axis=0, mode="wrap")
-    )
-    tree, normal, sides = cKDTree(smooth[:, :2]), normals(smooth), []
-    for line in lines:
-        # Several edge points can share one place on the inside of a bend.
-        nearest = tree.query(line)[1]
-        lateral = np.sum((line - smooth[nearest, :2]) * normal[nearest], axis=1)
-        sides.append(local_mean(nearest, lateral, len(smooth), EDGE_SMOOTHING_M))
+    for scale in REFERENCE_SMOOTHING_M:
+        smooth = closed_path(
+            gaussian_filter1d(road, scale / STEP_M, axis=0, mode="wrap")
+        )
+        tree, normal, sides = cKDTree(smooth[:, :2]), normals(smooth), []
+        for line in lines:
+            # Several edge points can share one place on the inside of a bend.
+            nearest = tree.query(line)[1]
+            lateral = np.sum((line - smooth[nearest, :2]) * normal[nearest], axis=1)
+            sides.append(local_mean(nearest, lateral, len(smooth), EDGE_SMOOTHING_M))
+        if sides[0].min() > 0 > sides[1].max():
+            break
     return smooth, np.column_stack(sides), report
 
 
@@ -179,12 +184,34 @@ def osm_lines(path: Path, crs: str) -> np.ndarray:
     move = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
     points = []
     for way in json.loads(path.read_text(encoding="utf-8"))["elements"]:
+        tags = way.get("tags", {})
+        if tags.get("highway") != "raceway" or tags.get("sport") in OTHER_SPORTS:
+            continue
         nodes = np.array([(node["lon"], node["lat"]) for node in way["geometry"]])
         line = np.column_stack(move.transform(*nodes.T))
         arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
         at = np.arange(0, arc[-1], 1.0)
         points.append(np.column_stack([np.interp(at, arc, v) for v in line.T]))
+    if not points:
+        raise ValueError(f"{path} holds no way tagged highway=raceway")
     return np.concatenate(points)
+
+
+def place_on_map(path: np.ndarray, osm: Path, crs: str):
+    """Mapping from track to map coordinates, and its record for the manifest."""
+    move, report = register(path[::4, :2], osm_lines(osm, crs), rigid=True)
+    linear, shift = move.keywords["k"], move.keywords["t"]
+    matrix = linear.T.copy()
+    reflected = bool(np.linalg.det(matrix) < 0)
+    if reflected:
+        matrix[:, 1] *= -1
+    report["geographic_transform"] = {
+        "rotation_rad": float(np.arctan2(matrix[1, 0], matrix[0, 0])),
+        "scale": report["scale"],
+        "reflected": reflected,
+        "translation_m": (shift - move.keywords["m"] @ linear).tolist(),
+    }
+    return move, report
 
 
 def _surface_rows(job) -> list:
@@ -195,14 +222,17 @@ def _surface_rows(job) -> list:
     ]
 
 
-def raster_surface(path, edges, dtm: list[Path], osm: Path, crs: str):
+def raster_surface(path, edges, dtm: list[Path], move, crs: str):
     """Height, crossfall and scatter of planes fitted to raster cells on the road."""
     from rasterio import open as open_raster
+    from rasterio.enums import Resampling
     from rasterio.merge import merge
+    from rasterio.vrt import WarpedVRT
 
-    lines = osm_lines(osm, crs)
-    move, report = register(path[::4, :2], lines, rigid=True)
-    grids = [open_raster(p) for p in dtm]
+    grids = [
+        WarpedVRT(open_raster(p), crs=crs, resampling=Resampling.bilinear, nodata=-9999)
+        for p in dtm
+    ]
     cells, affine = merge(grids)
     for grid in grids:
         grid.close()
@@ -247,7 +277,6 @@ def raster_surface(path, edges, dtm: list[Path], osm: Path, crs: str):
         for i in (0, 1)
     )
     report = {
-        **report,
         "scatter_m_median": float(np.nanmedian(fits[:, 2])),
         "height_minus_telemetry_std_m": float(np.std(z - path[:, 2])),
     }
@@ -304,9 +333,17 @@ def build(
         )
         evidence["edges"]["file"] = edges.name
     crossfall = np.zeros(len(path))
+    placement = {}
+    if osm:
+        move, report = place_on_map(path, osm, crs)
+        placement = {
+            "geographic_crs": crs,
+            "geographic_transform": report.pop("geographic_transform"),
+            "map_registration": report,
+        }
     if dtm:
         path[:, 2], crossfall, evidence["surface"] = raster_surface(
-            path, sides, dtm, osm, crs
+            path, sides, dtm, move, crs
         )
         evidence["surface"]["files"] = [p.name for p in dtm]
     count = round(len(path) * STEP_M / NODE_SPACING_M)
@@ -354,6 +391,7 @@ def build(
         "assumed_half_width_m": None if edges else half_width_m,
         **({"measured_surface": evidence["surface"]} if dtm else {}),
         **({"edge_registration": evidence["edges"]} if edges else {}),
+        **placement,
         "drs_zones_m": drs_zones(path, laps, wings) if wings else [],
         "sample_lateral_rms_m": spread,
         **checks,
@@ -375,8 +413,10 @@ def main() -> None:
     parser.add_argument("--half-width", type=float, default=6.0)
     parser.add_argument("--edges", type=Path, help="TUM racetrack database CSV")
     parser.add_argument("--dtm", type=Path, nargs="+", help="Elevation GeoTIFFs")
-    parser.add_argument("--osm", type=Path, help="Overpass JSON of raceway ways")
-    parser.add_argument("--crs", default="EPSG:27700", help="Reference system of --dtm")
+    parser.add_argument(
+        "--osm", type=Path, help="Overpass JSON, places the track on the map"
+    )
+    parser.add_argument("--crs", default="EPSG:27700", help="Metric map projection")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     laps = wings = None

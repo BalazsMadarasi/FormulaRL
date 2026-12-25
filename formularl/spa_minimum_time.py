@@ -22,6 +22,7 @@ from formularl.spa_racing_line import (
     geometry_report,
     minimum_curvature,
     seam_report,
+    smoothest_line,
     station_count,
 )
 from formularl.spa_racing_plan import (
@@ -48,6 +49,16 @@ CORRIDOR_PENALTY_S_PER_M = 1.0
 REPAIRS = 20
 REPAIR_ITERATIONS = 6
 REPAIR_REACH_M = 4.0
+# In hairpins the front wheels need up to 0.15 rad more lock than the curve alone.
+# Curvature beyond the lock less this reserve cannot be driven.
+STEERING_RESERVE_RAD = 0.12
+CURVATURE_TOLERANCE = 1.02
+
+
+def steerable_curvature(parameters) -> float:
+    """Tightest line curvature that leaves lock to correct understeer, per metre."""
+    lock = parameters.max_steering_angle_rad - STEERING_RESERVE_RAD
+    return float(np.tan(lock) / parameters.wheelbase_m)
 
 
 def envelope_limits(tyre_fraction: float) -> SpaPlanLimits:
@@ -68,7 +79,10 @@ class MinimumTimeSettings:
 
 
 class _Problem:
-    def __init__(self, track, grid, parameters, road, fraction, settings, corridor):
+    def __init__(
+        self, track, grid, parameters, road, fraction, settings, corridor, tightest=None
+    ):
+        self.tightest = tightest
         self.grid, self.parameters, self.road = grid, parameters, road
         self.fraction, self.settings = fraction, settings
         self.lower, self.upper = corridor
@@ -107,6 +121,9 @@ class _Problem:
                 (-demand - self.parameters.max_brake_force_n) / FORCE_SCALE_N,
             )
         )
+        if self.tightest is not None:
+            excess = np.abs(line.curvature) / self.tightest - 1
+            limits = np.vstack((limits, 10 * excess))
         return limits, length, line.curvature
 
     def merit(self, coefficients, w):
@@ -127,7 +144,8 @@ class _Problem:
         offsets = [b @ coefficients for b in basis]
         dw = self.difference @ w
         limits, length, curvature = self.local(offsets, w, dw)
-        by_offset = [0] * 6
+        count = len(limits)
+        by_offset = [0] * (count + 2)
         for i, delta in enumerate((1e-4, 1e-5, 1e-6)):
             high, low = list(offsets), list(offsets)
             high[i], low[i] = offsets[i] + delta, offsets[i] - delta
@@ -156,16 +174,16 @@ class _Problem:
                     empty,
                 )
             )
-            for j in range(4)
+            for j in range(count)
         ]
         jerk = self.jerk(w) / JERK_SCALE_MPS3
         change = self.difference @ jerk
         limit = self.settings.lateral_jerk_mps3 / JERK_SCALE_MPS3
         rows += [
-            sp.hstack((s * change @ by_offset[5], empty, empty, -identity, empty))
+            sp.hstack((s * change @ by_offset[-1], empty, empty, -identity, empty))
             for s in (1, -1)
         ] + [
-            sp.hstack((s * jerk @ by_offset[5], empty, empty, empty, -identity))
+            sp.hstack((s * jerk @ by_offset[-1], empty, empty, empty, -identity))
             for s in (1, -1)
         ]
         change, jerk = change @ curvature, jerk @ curvature
@@ -185,7 +203,7 @@ class _Problem:
         )
         result = linprog(
             np.r_[
-                by_offset[4].T @ (2 / pair),
+                by_offset[-2].T @ (2 / pair),
                 -(share + np.roll(share, 1)) / (2 * speed),
                 np.full(n, VIOLATION_PENALTY),
                 np.full(n, JERK_SCALE_MPS3 * self.settings.jerk_variation_s),
@@ -236,7 +254,15 @@ def footprint_residuals(grid, line, footprint, dynamics):
 
 
 def optimize_line(
-    track, parameters, road, fraction, coefficients, footprint, settings, fine
+    track,
+    parameters,
+    road,
+    fraction,
+    coefficients,
+    footprint,
+    settings,
+    fine,
+    tightest=None,
 ):
     """Improve a feasible spline and return it with the merit history.
 
@@ -249,8 +275,9 @@ def optimize_line(
         len(coefficients),
         footprint,
     )
+    corridor = grid.corridor(footprint)
     problem = _Problem(
-        track, grid, parameters, road, fraction, settings, grid.corridor(footprint)
+        track, grid, parameters, road, fraction, settings, corridor, tightest
     )
     line = grid.line(coefficients)
     start = solve_profile(
@@ -356,17 +383,44 @@ def minimum_time_plan(
         footprint,
         stations=track.length_m + 1e-4 * np.array([-2, -1, 1, 2]),
     )
-    bounds = fine.coefficient_bounds(footprint)
-    _, fit = minimum_curvature(coarse, bounds, planner.curvature_iterations)
+    try:
+        bounds = fine.coefficient_bounds(footprint)
+    except ValueError:
+        start = smoothest_line(fine, footprint)
+    else:
+        start = minimum_curvature(coarse, bounds, planner.curvature_iterations)[1].x
     coefficients, history, repairs = optimize_line(
-        track, parameters, road, fraction, fit.x, footprint, settings, fine
+        track, parameters, road, fraction, start, footprint, settings, fine
     )
+    # A second pass keeps plans that never needed the limit exactly reproducible.
+    tightest = steerable_curvature(parameters)
+    if np.abs(fine.line(coefficients).curvature).max() > CURVATURE_TOLERANCE * tightest:
+        coefficients, more, repairs = optimize_line(
+            track,
+            parameters,
+            road,
+            fraction,
+            coefficients,
+            footprint,
+            settings,
+            fine,
+            tightest,
+        )
+        history += more
+        sharpest = np.abs(fine.line(coefficients).curvature).max()
+        if sharpest > CURVATURE_TOLERANCE * tightest:
+            raise ValueError(
+                f"The line needs a radius of {1 / sharpest:.1f} m, and the car can "
+                f"steer {1 / tightest:.1f} m"
+            )
     line, audit_line = coarse.line(coefficients), fine.line(coefficients)
     geometry = geometry_report(fine, audit_line, footprint)
     geometry.update(seam_report(seam.line(coefficients)))
     geometry["feasible"] = geometry["feasible"] and geometry["seam_continuous"]
     if not geometry["feasible"]:
-        raise ValueError("The optimized line failed the dense geometry audit")
+        raise ValueError(
+            f"The optimized line failed the dense geometry audit: {geometry}"
+        )
     profile, stats = _audited_profile(
         line,
         audit_line,

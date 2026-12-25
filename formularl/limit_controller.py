@@ -48,6 +48,33 @@ def _wrap(angle: Array) -> Array:
     return np.arctan2(np.sin(angle), np.cos(angle))
 
 
+def road_point(info: dict[str, Any], track) -> RoadPoint:
+    """One public transition of ``FormulaDrivingEnv`` as a batch of one car."""
+    frame = info["surface"].frame
+    return RoadPoint(
+        *(
+            np.array([value])
+            for value in (
+                info["station_m"],
+                info["lateral_m"],
+                frame.tangent_x,
+                frame.tangent_y,
+                frame.curvature_inv_m,
+            )
+        ),
+        tuple(
+            np.array([v])
+            for v in (
+                *info["surface"].height_derivatives,
+                *track.kerb_at(frame, info["lateral_m"]),
+            )
+        ),
+        np.array([frame.left_limit_m]),
+        np.array([frame.right_limit_m]),
+        np.array([True]),
+    )
+
+
 class LimitController:
     def __init__(
         self,
@@ -333,6 +360,19 @@ class LimitController:
 
     # Online law -----------------------------------------------------------
 
+    def _target(self, station: Array) -> tuple[Array, Array]:
+        """Planned speed and acceleration."""
+        plan = self.plan
+        s = np.mod(station, plan.period)
+        segment = np.searchsorted(plan.station, s, side="right") - 1
+        return (
+            np.sqrt(np.interp(s, plan.station, plan.speed_squared)),
+            plan.segment_acceleration[segment],
+        )
+
+    def _gains(self, station: Array, level: Array) -> Array:
+        return self._lookup(self.table, station, level)
+
     def _lookup(self, table: Array, station: Array, level: Array) -> Array:
         index = np.mod(station, self.plan.period) / self.spacing
         low = np.minimum(index.astype(int), len(self.station) - 1)
@@ -360,13 +400,11 @@ class LimitController:
 
     def act(self, state: Array, point: RoadPoint) -> NDArray[np.float32]:
         """Normalized steering and signed pedal for every car."""
-        p, plan, station = self.dynamics.parameters, self.plan, point.station
+        p, station = self.dynamics.parameters, point.station
         speed = np.hypot(state[3], state[4])
-        planned = np.sqrt(
-            np.interp(np.mod(station, plan.period), plan.station, plan.speed_squared)
-        )
+        planned = self._target(station)[0]
         level = np.interp(speed / planned, LEVELS, np.arange(len(LEVELS)))
-        row = self._lookup(self.table, station, level)
+        row = self._gains(station, level)
         error = self._errors(state, point, row)
         # Saturate the offset term so a distant line is approached at an angle
         # the tyres can hold instead of with full lock.
@@ -393,13 +431,9 @@ class LimitController:
         return np.clip(steering, travel - slip, travel + slip)
 
     def _pedal(self, state, point, speed, steering) -> Array:
-        p, dyn, plan = self.dynamics.parameters, self.dynamics, self.plan
-        ahead = np.mod(point.station + speed * self.speed_preview_s, plan.period)
-        target = np.sqrt(np.interp(ahead, plan.station, plan.speed_squared))
-        segment = np.searchsorted(plan.station, ahead, side="right") - 1
-        acceleration = plan.segment_acceleration[segment] + self.speed_gain * (
-            target - speed
-        )
+        p, dyn = self.dynamics.parameters, self.dynamics
+        target, planned = self._target(point.station + speed * self.speed_preview_s)
+        acceleration = planned + self.speed_gain * (target - speed)
         low, high = LIFT_SPEEDS
         risk = self._drift_risk(state, point) * np.clip(
             (speed / target - low) / (high - low), 0, 1
@@ -454,27 +488,5 @@ class LimitController:
 
     def action(self, info: dict[str, Any]) -> NDArray[np.float32]:
         """Act on one public transition of ``FormulaDrivingEnv``."""
-        frame = info["surface"].frame
-        point = RoadPoint(
-            *(
-                np.array([value])
-                for value in (
-                    info["station_m"],
-                    info["lateral_m"],
-                    frame.tangent_x,
-                    frame.tangent_y,
-                    frame.curvature_inv_m,
-                )
-            ),
-            tuple(
-                np.array([v])
-                for v in (
-                    *info["surface"].height_derivatives,
-                    *self.dynamics.track.kerb_at(frame, info["lateral_m"]),
-                )
-            ),
-            np.array([frame.left_limit_m]),
-            np.array([frame.right_limit_m]),
-            np.array([True]),
-        )
+        point = road_point(info, self.dynamics.track)
         return self.act(np.array(info["state"], dtype=float)[:, None], point)[0]

@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 from scipy.interpolate import CubicSpline
 
+from formularl import adaptive_driver
+from formularl.adaptive_driver import AdaptiveDriver
 from formularl.batch_env import OUTCOMES, BatchDynamics, BatchSpaEnv
 from formularl.driving_env import FormulaDrivingEnv
 from formularl.limit_controller import LimitController
@@ -17,8 +19,14 @@ from formularl.spa_minimum_time import (
     envelope_limits,
     footprint_residuals,
     minimum_time_plan,
+    steerable_curvature,
 )
-from formularl.spa_racing_line import Footprint, StationGrid, geometry_report
+from formularl.spa_racing_line import (
+    Footprint,
+    StationGrid,
+    geometry_report,
+    smoothest_line,
+)
 from formularl.spa_racing_plan import RacingPlan
 from formularl.spa_speed_profile import profile_report, solve_profile, track_envelope
 from formularl.spa_track import SpaTrack
@@ -288,6 +296,42 @@ def test_limit_controller_drives_the_optimized_plan(track, plan):
     assert peak > 0.93
     # The only allowance over the flying plan is the 15 m/s launch.
     assert info["lap_time_s"] < plan.cumulative_time[-1] + 3.0
+
+
+def test_adaptive_driver_finds_poor_grip_and_drives_for_it(
+    track, plan, tmp_path_factory, monkeypatch
+):
+    monkeypatch.setattr(adaptive_driver, "CACHE", tmp_path_factory.mktemp("cache"))
+    path = next(
+        file
+        for file in tmp_path_factory.getbasetemp().glob("plan*/tyre-93/plan.npz")
+        if RacingPlan.load(file).metadata["plan_sha256"] == plan.metadata["plan_sha256"]
+    )
+    env = FormulaDrivingEnv(track, racing_plan=plan)
+    driver = AdaptiveDriver(BatchDynamics(track, env.parameters, env.road), plan, path)
+    times = []
+    for grip in (1.0, 0.85):
+        env.road = replace(env.road, grip=grip)
+        _, info = env.reset()
+        done = False
+        while not done:
+            _, _, terminated, truncated, info = env.step(driver.action(info))
+            done = terminated or truncated
+        assert info["outcome"] == "lap_complete"
+        assert driver.grip[0] == pytest.approx(grip, abs=0.03)
+        times.append(info["lap_time_s"])
+    assert times[1] > times[0] + 0.5
+
+
+def test_line_start_and_steering_limit(track):
+    """The linear program starts inside the corridor. Lock bounds the radius."""
+    grid, footprint = StationGrid(track, 300, 60, Footprint()), Footprint()
+    offset = grid.basis[0] @ smoothest_line(grid, footprint)
+    lower, upper = grid.corridor(footprint)
+    assert np.all((offset >= lower - 1e-6) & (offset <= upper + 1e-6))
+    parameters = VehicleParameters()
+    radius = 1 / steerable_curvature(parameters)
+    assert radius > parameters.wheelbase_m / np.tan(parameters.max_steering_angle_rad)
 
 
 def test_vectorized_environment_resets_finished_cars(track):
