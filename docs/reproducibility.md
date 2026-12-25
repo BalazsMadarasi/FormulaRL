@@ -284,8 +284,8 @@ add an elevation raster. `scripts.acquire_circuit` downloads both for a circuit 
 & $python -m scripts.limit_driver plan --drs --vehicle-profile banked --geometry outputs/other_tracks/tum/Austin.npz --config configs/training/spa_cornering.toml --output-dir outputs/other_tracks/tum/plans/Austin
 ```
 
-The earlier driver learns seven circuits in about 25 minutes. Repeat `--circuit` for
-Hockenheim, Melbourne, Sakhir, SaoPaulo and Sepang. The current one, `multi12`, adds
+The first general driver learns seven circuits in about 25 minutes. Repeat `--circuit` for
+Hockenheim, Melbourne, Sakhir, SaoPaulo and Sepang. The next one, `multi12`, adds
 Zandvoort, BrandsHatch, MoscowRaceway, Nuerburgring and Sochi, with `--n-envs 64
 --iterations 105`, and takes about 55 minutes. Its evaluations use the last command below
 with `--seed 20261224`. Reports are in `outputs/limit/banked/evidence/multi12`. The reports of
@@ -297,6 +297,37 @@ the adaptive driver, with the script and the commands that made them, are in
 & $python -m scripts.evaluate_random_starts --checkpoint outputs/limit/banked/multi-95-mirror/checkpoints/distilled --output outputs/limit/banked/evidence/Spa-mirror.json
 & $python -m scripts.evaluate_random_starts --checkpoint outputs/limit/banked/multi-95-mirror/checkpoints/distilled --geometry outputs/other_tracks/tum/Sochi.npz --spa-plan outputs/other_tracks/tum/plans/Sochi/tyre-95/plan.npz --sections 512 --laps 64 --seed 424242 --output outputs/limit/banked/evidence/Sochi-mirror.json
 ```
+
+The current policy, `multi26-grip`, needs 14 invented circuits and two runs of about an hour
+and 45 minutes. `--random` invents a circuit from a seed. Seeds 1, 3, 5 to 10, 12 to 16 and 18
+are used. The planner rejects 0, 2, 4, 11, 17 and 19. Seeds 9000 to 9015 were the sealed test,
+of which it rejects 9000, 9001, 9007 and 9009. Equal seeds give identical circuits. The solver
+for hidden grip first builds speed profiles for every circuit, which took 25 to 105 s each.
+Reports are in the `evidence` folder of each run, in `evidence/sealed-9000`,
+`evidence/adaptive-v2` and `evidence/racing`, together with the scripts that measured hidden
+grip and races.
+
+```powershell
+$tum = 'outputs/other_tracks/tum'; $new = 'outputs/other_tracks/invented'; $circuits = @()
+$car = '--config', 'configs/training/spa_limit.toml', '--vehicle-profile', 'banked', '--drs'
+foreach ($n in 'Austin', 'Hockenheim', 'Melbourne', 'Sakhir', 'SaoPaulo', 'Sepang', 'Zandvoort', 'BrandsHatch', 'MoscowRaceway', 'Nuerburgring', 'Sochi') {
+    $circuits += '--circuit', "$tum/$n.npz", "$tum/plans/$n/tyre-95/plan.npz"
+}
+foreach ($n in 1, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 18) {
+    & $python -m scripts.build_provisional_track --random $n --source "Invented circuit, seed $n" --output "$new/$n.npz"
+    & $python -m scripts.limit_driver plan @car --geometry "$new/$n.npz" --output-dir "$new/plans/$n"
+    $circuits += '--circuit', "$new/$n.npz", "$new/plans/$n/tyre-95/plan.npz"
+}
+$learn = $car + '--geometry', 'outputs/spa_simulation/spa_v4.npz', '--spa-plan', 'outputs/limit/banked/plan-kerb60/tyre-95/plan.npz', '--n-envs', '32', '--device', 'cuda', '--start-speed-max', '34', '--mirror', '--network', '512', '512' + $circuits
+& $python -m scripts.limit_driver distill @learn --iterations 220 --output-dir outputs/limit/banked/multi26
+& $python -m scripts.limit_driver distill @learn --iterations 150 --learning-rate 0.0003 --hidden-grip --start outputs/limit/banked/multi26/checkpoints/distilled --output-dir outputs/limit/banked/multi26-grip
+```
+
+A short run of the second command on two circuits gave identical weights twice on the same
+computer. Other hardware may differ. The metadata of `multi26-grip` names the fixed controller
+as teacher, which was a wrong label. `hidden_grip` in it is right. The adaptive driver changed
+after that run, but only in its default doubt and in how it drives a policy. Every circuit now
+draws its own starts, so repeating the command of an earlier policy gives a different one.
 
 The first of the two evaluations gives the 2,048 random starts on Spa, the second the laps
 and sections of another circuit. `--controller` drives the numerical controller instead

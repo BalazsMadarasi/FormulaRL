@@ -1,10 +1,10 @@
 # Research results
 
-The current driver on the measured track is the seven-circuit policy under
-[Other circuits](#other-circuits). It has no fresh independent qualification: its only
-independent run reused a protocol already opened for its predecessor, and one of the 40
-cases failed. Every section names its track file and car, because lap times from
-different ones cannot be compared.
+The current driver is the policy trained on 26 circuits, under [Hairpins, more circuits and
+hidden grip](#hairpins-more-circuits-and-hidden-grip). It has no fresh independent
+qualification on Spa, but completed every lap on the twelve of 16 sealed invented circuits that
+could be planned. Every section names its track file and car, because lap times from different
+ones cannot be compared.
 
 The limit controller and the policy distilled from it are described first. The last
 sections record the earlier M10 to M13 work. Its learned reference is the M11B PPO at 12,976,128 steps with the M10B target
@@ -440,8 +440,7 @@ on the development circuits. All six are now development circuits as well.
 | Oschersleben (sealed) | 64, 512 | 64, 512 | 64, 512 |
 | **All sealed laps** | **320/384** | 256/384 | 255/384 |
 
-The viewer and the live simulation offer this policy, the one trained on seven circuits and
-the Spa specialist. All three checkpoints are kept.
+All checkpoints are kept, and the viewer offers this one as well.
 
 It costs a little elsewhere. The median lap at Silverstone is 89.930 s instead of 89.365 s.
 On Spa it laps in 102.763 s and completes all 64 recovery starts, but 25 of 26 development
@@ -454,20 +453,143 @@ has left once it understeers, because the planner had no steering limit. It now 
 controller completes 62/64 laps at Mexico City but only 43 at Montreal, still none at
 Spielberg, and the policy still none at Mexico City. These runs came after the opening and are
 development. The controller's trim solver also stalls in hairpins. Interpolating over
-stalled points helped Spielberg and Montreal and broke Mexico City, so it was dropped.
+stalled points helped Spielberg and Montreal and broke Mexico City, so it was dropped. The
+next section repairs the solver.
+
+### Hairpins, more circuits and hidden grip
+
+The controller feeds forward the steering of a steady turn, solved for every 4 m and several
+speeds. The solve started from a car without slip. In hairpins it stalled at the kink of the
+force ellipse or ended at full lock. On each of six circuits checked, 102 to 226 of the 5,500 to
+12,200 solved points had no valid answer. It now starts from inverted tyre curves, and only
+three points on Spa keep a small residual. Of 24
+laps from random starts the controller completes 24 instead of 0 at Spielberg, 24 instead of 13 at
+Montreal and 24 instead of 23 at Mexico City. High-speed circuits are unchanged or
+slightly faster. A car that is also too fast now splits tyre force between braking and turning.
+
+A policy learns what its teacher does, so a new one was distilled. Twelve circuits were not
+enough: that policy completed 2 of 64 laps at Montreal and 1 of 64 at Yas Marina. The builder
+therefore also invents circuits. `multi26` learned the twelve real ones and 14 invented ones.
+`multi26-grip` continued from it on roads with hidden grip. Its teacher slows down for what a
+driver could know of the road, and the policy reads the same target speeds.
+
+| Dry road, 64 laps and 512 sections per circuit | `multi26-grip` | `multi26` | `multi12` | Controller |
+| --- | ---: | ---: | ---: | ---: |
+| Laps on eight development circuits | 512/512 | 511/512 | 448/512 | not repeated |
+| **Laps on twelve sealed circuits** | **768/768** | not run | 548/768 | 768/768 |
+| Sections on the sealed circuits | 6,143/6,144 | not run | 5,865/6,144 | 6,144/6,144 |
+
+None of these circuits was used for training. The eight are Montreal, Spielberg, Mexico City,
+Budapest, Catalunya, Oschersleben, Yas Marina and Silverstone, and served selection. For
+`multi12` this row counts the plans of its own evaluation. The sealed ones were opened once.
+They share no geometry or plan with training, but come from the same generator as the invented
+training circuits, so they show less than twelve new real ones would.
+
+**Four of the 16 sealed circuits were never driven**, because the planner found no line that the
+car can steer. It needs a radius of 15.4 m, and the best line had 15.0 m for seed 9000, 14.5 m for
+9001, 15.1 m for 9007 and 15.0 m for 9009. These have the tightest hairpins, so the test leaves
+out the hardest circuits, and 768 of 768 holds only for circuits with a plan. Of the 20
+circuits invented for training, six failed in the same way. All drivers need such a plan.
+
+| On Spa, exact simulator | `multi26-grip` | `multi26` | `multi12` | Controller |
+| --- | ---: | ---: | ---: | ---: |
+| Finish line to finish line (s) | 102.815 | 102.721 | 102.763 | 102.782 |
+| Development cases | 26/26 | 26/26 | 25/26 | 26/26 |
+| Recovery starts | 63/64 | 63/64 | 64/64 | 63/64 |
+| Laps at 94% grip | 10/10 | 10/10 | 9/10 | not repeated |
+| Failed random starts of 2,048 | 4 | 5 | 9 | not repeated |
+
+Recovery got slightly worse at one place. The lost start stands 2.9 m off the line near the
+apex of La Source, at 21.6 m/s with straight wheels, and leaves the road by 2 to 5 cm. Before the
+repair the controller completed it with 0.53 m to spare. With 1,024 random starts between 300 and
+400 m it now completes 976 instead of 994: it loses 33 and gains 15. All 33 start
+2.1 to 3.0 m off the line at stations 335 to 348 m. Over the whole lap it completes 1,022 instead
+of 1,021. The cause is the repaired feedforward and not the new split between braking and turning,
+because the start also fails without the split. It was not fixed.
 
 ## Silverstone with measured height
 
 Silverstone now takes height and crossfall from the 1 m LiDAR model of the Environment
 Agency. It agrees with the height of the telemetry to a standard deviation of 0.08 m. The
 median crossfall is 1%. The plan falls from 89.117 s to 88.743 s, so missing crossfall was a
-cause of the gap to the measured 85.47 s, but a small one. The rest has not been broken down.
-The published widths and the missing kerbs are candidates.
+cause of the gap to the measured 85.47 s, but a small one.
+
+Telemetry of twelve real laps shows where the rest is lost. Their median is 85.42 s by the
+speed data, 3.32 s faster than the plan. Speeds compared at equal stations account for 2.88 s
+of it. The remainder comes from the longer path of the planned line and from integrating median
+speeds. The largest losses are 0.79 s from 1780 to 2070 m, where it corners at 146 and not 181
+km/h, 0.58 s from 3525 to 4815 m and 0.52 s in the first 975 m.
+
+- **The published edges do not fit the telemetry.** The measured cars leave them on 8.5% of the
+  lap, by up to 4.5 m. A road 0.42 m wider on each side gives 88.069 s and one 1.02 m wider
+  87.477 s, but the corner at 2010 m still loses 0.72 s. There the shape is probably wrong and
+  not only the width. The positions are less exact than a survey, so this is no proof.
+- **There is no sign of a larger rear wing.** With DRS closed the drag area fitted to telemetry
+  is 1.321 m² at Silverstone (95% interval 1.279 to 1.333) and 1.320 m² on Spa, against 1.318
+  m² in the model.
+- **DRS is modelled too strong for this wing.** Opened, it fits 1.232 m² at Silverstone and
+  1.054 m² on Spa, against 1.034 m². The model is therefore too fast on straights, 337 against
+  319 km/h, and hides part of the loss in corners.
+
+Nothing was changed. Assumed widths would only fit the lap time. The next step is to trace the
+edges from imagery, as for Spa.
 
 ## Driving for the grip that is there
 
-The [adaptive driver](../formularl/adaptive_driver.py) solves speed profiles for several
-grips on one line and estimates the grip from how the car responds. It starts from the 97%
+The [adaptive driver](../formularl/adaptive_driver.py) solves speed profiles for seven grips on
+one line and estimates the grip from how the car responds. It is never told the grip. Every
+decision is compared with predictions for several grips and tyre stiffnesses, and a Bayes
+filter keeps a probability for each. It remembers the last lap by stretches of 20 m and
+plans its braking for the next 320 m. While it is too fast or drifting out, it simulates its
+own driving and tries other steering and braking.
+
+The adaptive policy combines this with learning. The policy under
+[Hairpins, more circuits and hidden grip](#hairpins-more-circuits-and-hidden-grip) reads the
+target speeds that the belief suggests. The predictive controller takes over while the car is
+more than 4% too fast or drifting out, and for up to two seconds after. In four dry runs at
+Montreal it never did. On the slippery roads below it made 5% of the decisions at Montreal and 11%
+at Budapest. Averaging the actions of two controllers was tried and loses the car in hairpins.
+
+The hardest test gives each car six hidden stretches of 80 to 250 m with 12 to 28% less grip.
+Cars start at random places and drive two laps. The first three circuits served development,
+12 cars each. The last column is the twelve sealed circuits with a plan, four cars each, opened
+once after everything was fixed. All drivers follow 95% plans and meet the same roads. The previous
+adaptive driver ran on the repaired controller.
+
+| Cars that finish both laps | Montreal | Budapest | Spa | Sealed circuits |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed controller | 3/12 | 0/12 | 2/12 | 6/48 |
+| Previous adaptive driver | 9/12 | 4/12 | 5/12 | not run |
+| Adaptive driver | 10/12 | 7/12 | 6/12 | 40/48 |
+| Policy with belief only | 9/12 | 4/12 | 5/12 | not run |
+| **Adaptive policy** | **11/12** | **8/12** | **8/12** | **44/48** |
+
+Adapting clearly beats the fixed controller. The lead of the adaptive policy over the numerical
+adaptive driver is not proven: 44 against 40 of 48 can be chance (Fisher's exact test, p =
+0.36), and so can 27 against 23 on the development circuits (p = 0.44). The takeover was added
+after seeing 18 of 36 development runs finish without it. Seven of the nine runs that the
+adaptive policy still loses there end on the first lap, before it knows the road. An adaptive
+driver that was given the grip map finished 12 of 12 at Montreal.
+
+How much a driver doubts an unknown road is a choice. With a doubt of 0.3 instead of 0.9 the
+adaptive driver finished 13 of these 36 development runs instead of 23. The doubt costs time
+until the road is known: 1.6 to 2.9 s on a dry first lap and 0.3 to 0.5 s on the second. A
+single flying lap on Spa therefore takes the adaptive driver 106.122 s and the adaptive policy
+107.658 s, where the plain policy needs 102.765 s. These are the recorded laps of the viewer,
+which start elsewhere than the protocol lap above. The previous version, which trusted the plan,
+took 102.203 s.
+
+The model of the numerical adaptive driver may be wrong. With 20% softer tyres, 10% less
+downforce or 6% more mass than modelled, 8 of 8 cars finished each time on a dry Spielberg, at
+a doubt of 0.3. Without the stiffness estimate, soft tyres looked like poor grip and cost 13 s
+a lap. With three times the assumed sensor noise 8 of 8 finished, after 1 of 8 without a state
+filter. The adaptive policy was not tested with wrong models or noise. One decision takes a
+median 34 to 38 ms of the 50 ms available, and up to 4% take longer.
+
+### The first adaptive driver
+
+The version before this one solved speed profiles for several
+grips on one line and estimated the grip from how the car responds. It started from the 97%
 plan, which the fixed controller cannot drive on a poorer road. Spa, 24 full laps from
 random starts, mean times:
 
@@ -486,9 +608,33 @@ the timing line at Spa with 88% grip it leaves the road at La Source.
 It also looks 2.5 s ahead when it is too fast and changes its braking or steering if it would
 leave the road. On the 95% plan with 1,024 starts at 1.05 to 1.6 times the planned speed,
 failures fell from 180 to 153. It saved 30 and lost 3. A slower setting saved more, but could
-not keep up with real time. Half of these starts had been used to compare settings. The estimate trusts the vehicle model. With 10% less downforce than
-modelled it settled near 95% grip and completed 94/96 sections, against 92/96 for a driver
-that assumes full grip. No state noise was tested. All of these are development runs on Spa.
+not keep up with real time. Half of these starts had been used to compare settings. The
+estimate trusts the vehicle model. With 10% less downforce than modelled it settled near 95%
+grip and completed 94/96 sections, against 92/96 for a driver that assumes full grip. No state
+noise was tested. All of these are development runs on Spa.
+
+## Two cars
+
+A small [experiment](../formularl/racing.py) puts two cars on one road. The car behind loses
+drag and downforce, and touching ends the race. Drag follows
+[simulations of a 2017 car](https://www.mdpi.com/1996-1073/13/19/5183), 21% less one length
+behind and 14% at two. Downforce follows the FIA figures for 2022 cars
+[published by The Race](https://www.the-race.com/formula-1/exclusive-new-data-f1-aero-losses-ruining-close-racing),
+15% less at 10 m and 5% at 20 m. These describe the original design of 2022. The same source gives
+35% and 20% for the cars of 2025, which the simulated car is fitted to, so its wake is too weak.
+Closer than 10 m the loss is extrapolated, up to 45% below 5 m, and the width of the
+wake is assumed. Only the vectorized simulator has a wake. Contact is checked every 50 ms and
+has no physical effect. The measurements end a race there.
+
+The driver sees only the position and speed of its rival. It simulates staying behind, going
+left and going right at several paces, against the rival's present and its lowest pace. It
+changes sides while braking only if every other choice fails. Behind a car with 95% of its pace, 21 of 24 races of 100 s on
+Spa stayed clean, without contact, and one pass succeeded. Before the rule about braking, and
+with 0.2 m less room to the edges, 16 were clean, with four contacts and four passes. In shorter races of 30 s a driver that ignores
+its rival failed in 12 of 12 and an earlier version of this one in 1 of 12. That version passed four
+times in 12 races with slipstream and once without, too few to show an effect (p = 0.32). Races
+repeat exactly. This is no racing driver yet. The car in
+front does not defend, and nothing was learned.
 
 ## What the simulator supports
 

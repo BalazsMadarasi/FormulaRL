@@ -79,6 +79,9 @@ The M13D controller factory smooths only the periodic curvature lookup with a
 speed. It leaves the frozen plan, feedback and policy action channels intact.
 The [minimum-time planner](../formularl/spa_minimum_time.py) writes the same plan
 format, and the [limit controller](../formularl/limit_controller.py) follows it.
+The [adaptive driver](../formularl/adaptive_driver.py) holds such controllers for several
+grips, estimates the grip and can let a learned policy drive for it.
+[Racing](../formularl/racing.py) adds a second car on the same road to the vectorized simulator.
 `SpaController` stays unchanged because the M13 evidence pins its hash.
 A planned flying time assumes perfect tracking. The simulator instead evolves
 slip, steering actuator state and speed from the recorded start.
