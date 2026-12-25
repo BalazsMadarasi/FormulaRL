@@ -11,7 +11,8 @@ function sequence(seed: number) {
 
 // Each draw covers a short section of verge. Wind and the distance fade
 // operate on the blade tips only, so the roots stay fixed.
-export function vergesideGrass(shoulder: T.Mesh, rows: number, clock: { value: number }) {
+export function vergesideGrass(shoulder: T.Mesh, rows: number, clock: { value: number },
+                               bare: (row: number, x: number, z: number) => boolean) {
   const radius = 85, density = 44;
   const patches: { mesh: T.InstancedMesh; bounds: T.Sphere }[] = [];
   const shape = new T.BufferGeometry();
@@ -51,9 +52,9 @@ export function vergesideGrass(shoulder: T.Mesh, rows: number, clock: { value: n
     const mesh = new T.InstancedMesh(shape, material, 32 * 2 * density);
     let n = 0;
     for (let row = start; row < Math.min(rows - 1, start + 32); row++) {
-      if (row < 440 || row > rows - 240) continue;
       for (const side of [0, 1]) {
         const index = (side * rows + row) * stride;
+        if (bare(row, pos.getX(index + 3), pos.getZ(index + 3))) continue;
         if (zone.getX(index) + zone.getY(index) + zone.getW(index) > 0.05) continue;
         for (let j = 0; j < density; j++) {
           const t = rng(), u = rng(), edge = rng() < 0.3;
@@ -191,9 +192,10 @@ export function canopyMask(data: Float32Array, imagery: Imagery) {
   return new T.CanvasTexture(mask);
 }
 
-// Concentric strips share the original five-metre perimeter exactly. The
-// outer samples use the independent 16 m SPW overview in EPSG:3812.
-export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height, datum: number) {
+// Concentric strips share the original five-metre perimeter exactly: west, south,
+// width and height of the detailed terrain. The outer samples use a 16 m overview.
+export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height, datum: number,
+                             inner: number[], village: boolean) {
   const [west, north] = new Uint32Array(data, 0, 2);
   const heights = new Uint16Array(data, 8);
   const [[a,b,c],[d,e,f]] = imagery.viewToUv;
@@ -208,17 +210,18 @@ export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height
       T.MathUtils.lerp(heights[k + 512], heights[k + 513], u - i), v - j) / 10 - datum;
   }
   const perimeter: [number, number][] = [];
-  for (let i = 0; i < 309; i++) perimeter.push([i / 309, 0]);
-  for (let i = 0; i < 496; i++) perimeter.push([1, i / 496]);
-  for (let i = 0; i < 309; i++) perimeter.push([1 - i / 309, 1]);
-  for (let i = 0; i < 496; i++) perimeter.push([0, 1 - i / 496]);
+  const [x0, y0, wide, high] = inner, across = Math.round(wide / 5), along = Math.round(high / 5);
+  for (let i = 0; i < across; i++) perimeter.push([i / across, 0]);
+  for (let i = 0; i < along; i++) perimeter.push([1, i / along]);
+  for (let i = 0; i < across; i++) perimeter.push([1 - i / across, 1]);
+  for (let i = 0; i < along; i++) perimeter.push([0, 1 - i / along]);
   const n = perimeter.length;
   for (const margin of [0,5,12,22,36,55,80,115,160,215,280,360,450,560,680,820,980,1160,
     1360,1580,1820,2090,2380,2720,3120,3600,4200,5000]) {
     const start = positions.length / 3;
     for (const [i,[tx,ty]] of perimeter.entries()) {
-      const east = 762870 + tx * 1545 + (2 * tx - 1) * margin;
-      const northing = 625125 + ty * 2480 + (2 * ty - 1) * margin;
+      const east = x0 + tx * wide + (2 * tx - 1) * margin;
+      const northing = y0 + ty * high + (2 * ty - 1) * margin;
       const u = (east - left) / (right - left) - c, v = (northing - bottom) / (top - bottom) - f;
       const x = (u * e - v * b) / det, z = (v * a - u * d) / det;
       // Sample just inside the boundary to tolerate float32 rounding.
@@ -255,6 +258,8 @@ export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height
       trees.push(a.x, a.y - 0.5, a.z, 14 + 12 * random(), random(), random());
     }
   }
+  mesh.name = 'Horizon';
+  if (!village) return { mesh, trees: new Float32Array(trees) };
   // Approximate village silhouettes along the NW approach. Reuse a single
   // pitched-roof prism, seating each house on the actual triangulated slope.
   const houses = new T.BufferGeometry();
@@ -274,7 +279,7 @@ export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height
   houses.setAttribute('position',new T.Float32BufferAttribute(facade,3));
   houses.setAttribute('color',new T.Float32BufferAttribute(tones,3));
   houses.computeVertexNormals();
-  const village = new T.InstancedMesh(houses,new T.MeshStandardMaterial({vertexColors:true}),120);
+  const hamlet = new T.InstancedMesh(houses,new T.MeshStandardMaterial({vertexColors:true}),120);
   const transform = new T.Object3D();
   const ray = new T.Raycaster(new T.Vector3(),new T.Vector3(0,-1,0));
   let count = 0;
@@ -288,10 +293,9 @@ export function outerTerrain(data: ArrayBuffer, imagery: Imagery, sample: Height
     transform.scale.set(4+random()*2,10,5+random()*4);
     transform.rotation.y = -.38 + random()*.24;
     transform.updateMatrix();
-    village.setMatrixAt(count++,transform.matrix);
+    hamlet.setMatrixAt(count++,transform.matrix);
   }
-  village.count = count;
-  mesh.add(village);
-  mesh.name = 'Ardennes horizon';
+  hamlet.count = count;
+  mesh.add(hamlet);
   return { mesh, trees: new Float32Array(trees) };
 }

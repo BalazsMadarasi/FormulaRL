@@ -1,6 +1,6 @@
 import * as T from 'three';
 
-export const bridges = [587, 1094, 1510, 2945, 3902, 4485];
+const bridges = [587, 1094, 1510, 2945, 3902, 4485];
 
 // Shared between banking configurations. Fine wire fades through the mip
 // chain instead of turning into high-contrast lines in the distance.
@@ -190,8 +190,17 @@ export function instanceBatch(parent: T.Group, name: string, geometry: T.BufferG
 
 // A row is a stable visual landmark in this particular export. Use the
 // cross-section to keep furniture beyond the wider of the two road edges.
+export interface Furniture { bridges: number[]; posts: number[]; title: string }
+export const spaFurniture: Furniture = {
+  bridges,
+  posts: [203, 510, 735, 1018, 1365, 1612, 1812, 2004, 2213, 2431, 2630,
+    2813, 3037, 3216, 3436, 3625, 3805, 4030, 4265, 4543],
+  title: 'S P A',
+};
+
 export function circuitPosts(parent: T.Group, road: Float32Array,
-                             sample: (x: number, z: number) => number | undefined) {
+                             sample: (x: number, z: number) => number | undefined,
+                             { bridges, posts, title }: Furniture = spaFurniture) {
   const parts = instanceBatch(parent, 'Marshal posts, cameras and bridges');
   const dark = '#1c262e', alloy = '#899296', concrete = '#b7b6ac', lime = '#c9e744';
   const canvas = document.createElement('canvas');
@@ -209,7 +218,8 @@ export function circuitPosts(parent: T.Group, road: Float32Array,
   ctx.fillStyle = lime;
   ctx.fillText('RL', 209 + ctx.measureText('Formula').width, 91);
   ctx.font = 'bold 42px Arial';
-  ctx.fillText('S P A', 806, 81);
+  ctx.textAlign = 'right';
+  ctx.fillText(title, 996, 81);
   const map = new T.CanvasTexture(canvas);
   map.colorSpace = T.SRGBColorSpace;
   map.anisotropy = 4;
@@ -270,8 +280,7 @@ export function circuitPosts(parent: T.Group, road: Float32Array,
     }
     panels.setMatrixAt(i, base.clone().multiply(new T.Matrix4().makeTranslation(0, 7.07, depth / 2 + 0.061)));
   }
-  for (const [i, row] of [203, 510, 735, 1018, 1365, 1612, 1812, 2004, 2213, 2431, 2630,
-    2813, 3037, 3216, 3436, 3625, 3805, 4030, 4265, 4543].entries()) {
+  for (const [i, row] of posts.entries()) {
     const { width, at } = station(row);
     const side = i % 2 ? 1 : -1;
     const base = at(side * (width + 10));

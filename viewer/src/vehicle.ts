@@ -274,7 +274,7 @@ function livery() {
       word('FormulaRL', 0.12, .525, .125, ivory, .1);
       word('12', .84, .77, .2, ivory, .12);
       word('DAGGER', 1.3, .5, .062, ivory, .2);
-      word('SPA 7.004', -1.42, .52, .075, ivory, -.04);
+      word('FORMULARL', -1.42, .52, .075, ivory, -.04);
       word('PPO', -2.1, .435, .065, ivory, -.25);
       ctx.restore();
     }

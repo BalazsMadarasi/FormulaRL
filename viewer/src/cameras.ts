@@ -1,5 +1,4 @@
 import * as T from 'three';
-import { bridges } from './fixtures';
 import type { ReplayFrame } from './replay';
 
 export const views = ['chase', 'onboard', 'trackside', 'helicopter'] as const;
@@ -22,7 +21,7 @@ export class Cameras {
   private readonly heading = new T.Vector3();
   private readonly point = new T.Vector3();
 
-  constructor(private readonly path: T.Vector3[]) {}
+  constructor(private readonly path: T.Vector3[], private readonly bridges: number[]) {}
 
   set(view: View) {
     this.view = view;
@@ -47,7 +46,7 @@ export class Cameras {
     }
     let anchor = Math.round(n * (station + 0.66) / stations);
     // Stand clear of bridge legs.
-    if (bridges.some(bridge => Math.abs(bridge - anchor) < 14)) anchor -= 30;
+    if (this.bridges.some(bridge => Math.abs(bridge - anchor) < 14)) anchor -= 30;
     const base = this.path[(anchor + n) % n];
     this.right.subVectors(this.path[(anchor + 2) % n], this.path[(anchor + n - 2) % n]).cross(worldUp).normalize();
     // The outside of a bend sees the car for longest.

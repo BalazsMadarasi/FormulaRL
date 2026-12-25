@@ -1,4 +1,8 @@
-"""Export local road, DTM and recorded replay assets for the Spa browser viewer."""
+"""Export the road, terrain, scenery and laps of circuits for the browser viewer.
+
+Every circuit of ``configs/circuits.toml`` gets a folder with the same files. Spa uses
+the Walloon survey, other circuits use OpenStreetMap and elevation tiles.
+"""
 
 import argparse
 import csv
@@ -10,12 +14,18 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
+from formularl.circuits import (
+    ROOT,
+    Circuit,
+    load_circuit,
+    load_circuits,
+    load_drivers,
+)
 from formularl.spa_track import BOUNDARY_SOURCES, DEFAULT_SPA_GEOMETRY, SpaTrack
 
 OUTPUT = Path("viewer/public/data")
 SCENE_SOURCES = Path("cache/independent/spa")
 GEOMETRY = Path("outputs/spa_simulation/spa_v4.npz")
-DEFAULT_REPLAY = Path("outputs/limit/banked/policy-multi/flying-lap/seed_1.csv")
 FINISH_LINE_STATION_M = 6922.4  # Painted line, 26 m before station 0.
 DTM = SCENE_SOURCES
 HISTORICAL = Path("outputs/independent/spa/lidar/surface/geometry.csv")
@@ -99,6 +109,8 @@ def stations_for_road(geometry: Path, track: SpaTrack) -> np.ndarray:
         rows = stations_for_road(DEFAULT_SPA_GEOMETRY, first)
         places = [first.reference_station(s) for s in rows[:-1]]
         return np.r_[[track.simulation_station(s) for s in places], track.length_m]
+    if track.geometry_sha256 not in SPA_GEOMETRY_SHA256:
+        return np.linspace(0, track.length_m, int(np.ceil(track.length_m / 1.5)) + 1)
     with geometry.with_suffix(".stations.csv").open(
         newline="", encoding="utf-8"
     ) as file:
@@ -142,7 +154,7 @@ def road_assets(
     stations = stations_for_road(geometry, banked)
     center = np.array([flat.surface(s).position for s in stations])
     history = np.array([])
-    if HISTORICAL.is_file():
+    if HISTORICAL.is_file() and banked.geometry_sha256 in SPA_GEOMETRY_SHA256:
         with HISTORICAL.open(newline="", encoding="utf-8") as file:
             history = np.array([float(row["arc_3d_m"]) for row in csv.DictReader(file)])
     records = []
@@ -203,16 +215,20 @@ def terrain_assets(
     origin: np.ndarray,
     dtm_dir: Path,
     scenery_dir: Path | None,
+    circuit: Circuit | None = None,
 ) -> dict:
+    """Terrain tiles and scenery. A ``circuit`` with a map crs uses the open sources."""
     from affine import Affine
     from rasterio import band
     from rasterio import open as open_raster
     from rasterio.enums import Resampling
     from rasterio.warp import reproject
 
-    files = sorted(dtm_dir.glob("spw_dtm_*.tif"))
-    if not files:
-        return {"tiles": [], "status": "No local SPW DTM tiles found.", "files": []}
+    open_data = circuit is not None and circuit.crs is not None
+    files = [circuit.cache / "dtm.tif"] if open_data else []
+    files = files or sorted(dtm_dir.glob("spw_dtm_*.tif"))
+    if not files or not files[0].is_file():
+        return {"tiles": [], "status": "No local terrain model found.", "files": []}
     crs = track.manifest["geographic_crs"]
     matrix, translation = rotation(track)
     grid_center = center[:, :2] @ matrix.T + translation
@@ -227,7 +243,7 @@ def terrain_assets(
     transform = Affine(step, 0, low[0] - step / 2, 0, -step, high[1] + step / 2)
     for path in files:
         with open_raster(path) as src:
-            if src.crs.to_epsg() != 3812 or crs != "EPSG:3812":
+            if not open_data and (src.crs.to_epsg() != 3812 or crs != "EPSG:3812"):
                 raise ValueError(f"Expected EPSG:3812 for {path} and circuit.")
             sampled = np.full_like(heights, np.nan)
             reproject(
@@ -242,7 +258,19 @@ def terrain_assets(
             heights[valid] = sampled[valid]
 
     xy = (np.stack((east, north), axis=-1) - translation) @ np.linalg.inv(matrix).T
-    z = heights.astype("float64") - DTM_OFFSET_M
+    z = heights.astype("float64")
+    datum = DTM_OFFSET_M
+    if open_data:
+        from scripts.export_spa_scenery import terrain_height
+
+        ground = terrain_height(grid_center, low, high, step, z)
+        datum = float(np.nanmedian(ground - center[:, 2]))
+        if np.ptp(center[:, 2]) == 0:
+            # A track without heights lies on a plain until some way beyond its edges.
+            away = cKDTree(center[:, :2]).query(xy.reshape(-1, 2))[0].reshape(z.shape)
+            level = datum + center[0, 2] - 0.05
+            z = level + (z - level) * np.clip((away - 120) / 150, 0, 1)
+    z -= datum
     valid = np.isfinite(z)
     # Apply the visual clearance against both banking configurations. Nearby
     # sections are considered independently, including hairpins or branches.
@@ -334,7 +362,28 @@ def terrain_assets(
                 mapped.astype("<u4").tofile(stream)
                 triangles += len(faces)
     scenery = {}
-    if scenery_dir is not None and tiles:
+    if open_data and scenery_dir is not None and tiles:
+        from scripts.export_map_scenery import export_scenery, relief_asset
+
+        scenery = export_scenery(
+            output,
+            circuit,
+            track,
+            stations,
+            matrix,
+            translation,
+            origin,
+            center,
+            low,
+            high,
+            step,
+            z,
+        )
+        scenery["relief"] = {
+            **relief_asset(output, circuit, low, high, origin[2] + datum),
+            "inner": [*low.tolist(), *(np.array(z.shape[::-1]) - 1) * step],
+        }
+    elif scenery_dir is not None and tiles:
         from scripts.export_spa_scenery import export_scenery
 
         scenery = export_scenery(
@@ -357,12 +406,10 @@ def terrain_assets(
         "files": [p.name for p in files],
         "grid_coverage": float(valid.mean()),
         "step_m": step,
-        "dng_minus_local_m": DTM_OFFSET_M,
+        "datum_offset_m": datum,
         "max_visual_lowering_m": float(max_lowering.max(initial=0)),
         **scenery,
-        "status": "Historical DTM · approximate alignment"
-        if tiles
-        else "No DTM coverage near circuit.",
+        "status": "Approximate alignment" if tiles else "No DTM coverage near circuit.",
     }
 
 
@@ -420,6 +467,7 @@ def replay_asset(
     track: SpaTrack,
     measured: Path | None = None,
     file: str = "replay.csv",
+    start_m: float = FINISH_LINE_STATION_M,
 ) -> dict:
     summary_file = replay.with_name("validation_summary.json")
     details = {"name": replay.stem, "lapTime": None, "banked": None}
@@ -444,16 +492,13 @@ def replay_asset(
             "elapsed_s",
             "time_s",
         } & set(fields):
-            raise ValueError("Expected a Spa trajectory CSV with time and XYZ fields.")
+            raise ValueError("Expected a trajectory CSV with time and XYZ fields.")
         rows = list(reader)
         start = float(rows[0]["station_m"])
-        if track.geometry_sha256 in SPA_GEOMETRY_SHA256 and (
-            abs(start - FINISH_LINE_STATION_M) > 1
-        ):
+        if abs(start - start_m) > 1:
             raise ValueError(
                 f"The replay starts at station {start:.0f} m, not at the finish line "
-                f"({FINISH_LINE_STATION_M} m). Record it with "
-                "configs/training/spa_flying_lap.toml."
+                f"({start_m} m). Record it with scripts.record_laps."
             )
         wing = wing_states(replay, rows, track)
         if wing is not None:
@@ -474,32 +519,90 @@ def replay_asset(
     return details
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--geometry", type=Path, default=GEOMETRY)
-    parser.add_argument("--replay", type=Path, default=DEFAULT_REPLAY)
-    parser.add_argument(
-        "--ghost", type=Path, help="A second lap on the same track, shown translucent"
+def laps_of(circuit: Circuit) -> list[dict]:
+    """Existing laps of the drivers in the registry, then the listed ones."""
+    laps = [
+        {"driver": driver.name, "replay": circuit.recorded / driver.id / "lap.csv"}
+        for driver in load_drivers().values()
+        if driver.drives(circuit)
+    ] + [
+        {"driver": lap["driver"], "replay": ROOT / lap["replay"]}
+        for lap in circuit.laps
+    ]
+    return [lap for lap in laps if lap["replay"].is_file()]
+
+
+def lap_assets(circuit: Circuit, output: Path, track, laps, measured) -> list[dict]:
+    """Copy laps next to the road. All of them must belong to its geometry."""
+    result = []
+    for number, lap in enumerate(laps, 1):
+        file = f"lap-{number}.csv"
+        details = replay_asset(
+            lap["replay"], output, track, measured, file, circuit.start_m
+        )
+        with (output / file).open(encoding="utf-8", newline="") as source:
+            rows = list(csv.DictReader(source))
+        ends = [float(row.get("elapsed_s") or row["time_s"]) for row in rows]
+        row = rows[len(rows) // 2]
+        off = min(float(row["left_clearance_m"]), float(row["right_clearance_m"]))
+        point = [float(row["x_m"]), float(row["y_m"])]
+        position = track.surface(float(row["station_m"])).position
+        width = track.frame(float(row["station_m"]))
+        reach = max(width.left_limit_m, -width.right_limit_m) + 0.5
+        if off < 0 or np.hypot(*(np.array(point) - position[:2])) > reach:
+            raise ValueError(f"{lap['replay']} was not driven on this geometry.")
+        result.append(
+            {
+                "id": str(number),
+                "file": file,
+                "driver": lap["driver"],
+                "banked": details["banked"],
+                # Laps end at the interpolated crossing of the finish line.
+                "lapTime": details["lapTime"] or lap_time(lap["replay"]) or ends[-1],
+            }
+        )
+    return result
+
+
+def lap_time(replay: Path) -> float | None:
+    evaluation = replay.with_name("evaluation.json")
+    if not evaluation.is_file():
+        return None
+    episodes = json.loads(evaluation.read_text(encoding="utf-8"))["episodes"]
+    return next(
+        (e["lap_time_s"] for e in episodes if e.get("trajectory_csv") == replay.name),
+        None,
     )
-    parser.add_argument("--ghost-name", default="Numerical driver")
-    parser.add_argument(
-        "--measured-laps",
-        type=Path,
-        default=MEASURED_LAPS,
-        help="Qualifying laps to compare the replay with, if present",
+
+
+def write_index(output: Path) -> None:
+    """List the exported circuits in the order of the registry."""
+    circuits = []
+    for circuit in load_circuits().values():
+        manifest = output / circuit.id / "manifest.json"
+        if manifest.is_file():
+            circuits.append({"id": circuit.id, "name": circuit.name})
+    (output / "circuits.json").write_text(
+        json.dumps(circuits, indent=2) + "\n", encoding="utf-8"
     )
-    parser.add_argument("--dtm-dir", type=Path, default=DTM)
-    parser.add_argument("--scenery-dir", type=Path, default=SCENE_SOURCES)
-    parser.add_argument("--no-scenery", action="store_true")
-    parser.add_argument("--output", type=Path, default=OUTPUT)
-    parser.add_argument("--no-terrain", action="store_true")
-    args = parser.parse_args()
-    output = args.output
+
+
+def export_circuit(circuit: Circuit, args) -> None:
+    output = args.output / circuit.id
     output.mkdir(parents=True, exist_ok=True)
-    flat = SpaTrack.load(args.geometry)
-    banked = SpaTrack.load(args.geometry, historical_bank=True)
+    geometry = args.geometry or circuit.geometry
+    laps = laps_of(circuit)
+    if args.replay:
+        laps.insert(0, {"driver": args.replay.parent.name, "replay": args.replay})
+    if not laps:
+        raise FileNotFoundError(
+            f"No laps on {circuit.name}. Run python -m scripts.record_laps {circuit.id}."
+        )
+    flat = SpaTrack.load(geometry)
+    banked = SpaTrack.load(geometry, historical_bank=True)
+    spa = flat.geometry_sha256 in SPA_GEOMETRY_SHA256
     origin = np.round(flat.surface(0).position, -2)
-    stations, center = road_assets(output, args.geometry, (flat, banked), origin)
+    stations, center = road_assets(output, geometry, (flat, banked), origin)
     terrain = {"tiles": [], "status": "Terrain export disabled.", "files": []}
     if not args.no_terrain:
         terrain = terrain_assets(
@@ -510,6 +613,7 @@ def main() -> None:
             origin,
             args.dtm_dir,
             None if args.no_scenery else args.scenery_dir,
+            circuit,
         )
     if flat.kerbs:
         places = np.array([flat.reference_station(s) for s in stations[:-1]])
@@ -523,7 +627,7 @@ def main() -> None:
             }
             for kerb in flat.kerbs
         ]
-    elif terrain.get("imagery") and flat.geometry_sha256 in SPA_GEOMETRY_SHA256:
+    elif spa and terrain.get("imagery"):
         terrain["kerbs"] = [
             {
                 "first": int(np.searchsorted(stations, start)),
@@ -532,26 +636,63 @@ def main() -> None:
             }
             for start, stop, side in KERB_STATIONS
         ]
+    elif not spa:
+        from formularl.spa_racing_plan import RacingPlan
+        from scripts.export_map_scenery import kerbs_from_plan
+
+        terrain["kerbs"] = kerbs_from_plan(
+            flat, RacingPlan.load(circuit.plan), stations
+        )
     manifest = {
-        "version": 1,
+        "version": 2,
+        "id": circuit.id,
+        "name": circuit.name,
         "origin": origin.tolist(),
         "length": flat.length_m,
+        "startRow": int(np.searchsorted(stations, circuit.start_m) % len(center)),
         "geometrySha256": flat.geometry_sha256,
         "roadRows": len(stations),
-        "historicalEvidence": HISTORICAL.is_file(),
+        "historicalEvidence": spa and HISTORICAL.is_file(),
+        "elevationSource": circuit.elevation,
+        "geometrySource": circuit.geometry_credit,
         "terrain": terrain,
-        "replay": replay_asset(args.replay, output, flat, args.measured_laps),
-        "ghost": None,
+        "laps": lap_assets(
+            circuit, output, flat, laps, args.measured_laps if spa else None
+        ),
     }
-    if args.ghost is not None:
-        ghost = replay_asset(args.ghost, output, flat, file="ghost.csv")
-        manifest["ghost"] = {**ghost, "name": args.ghost_name}
     (output / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     print(
-        f"Exported {len(stations):,} road rows and {terrain.get('triangles', 0):,} DTM faces to {output}."
+        f"Exported {circuit.name}: {len(stations):,} road rows, "
+        f"{terrain.get('triangles', 0):,} terrain faces and {len(laps)} laps to {output}."
     )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "circuits", nargs="*", default=["spa"], help="Registry keys, Spa by default"
+    )
+    parser.add_argument("--geometry", type=Path, help="Another track file")
+    parser.add_argument("--replay", type=Path, help="Show this lap before the others")
+    parser.add_argument(
+        "--measured-laps",
+        type=Path,
+        default=MEASURED_LAPS,
+        help="Qualifying laps to compare the laps at Spa with, if present",
+    )
+    parser.add_argument("--dtm-dir", type=Path, default=DTM)
+    parser.add_argument("--scenery-dir", type=Path, default=SCENE_SOURCES)
+    parser.add_argument("--no-scenery", action="store_true")
+    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--no-terrain", action="store_true")
+    args = parser.parse_args()
+    if len(args.circuits) > 1 and (args.geometry or args.replay):
+        parser.error("--geometry and --replay belong to a single circuit")
+    for name in args.circuits:
+        export_circuit(load_circuit(name), args)
+    write_index(args.output)
 
 
 if __name__ == "__main__":

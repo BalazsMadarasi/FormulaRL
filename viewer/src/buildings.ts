@@ -8,6 +8,7 @@ export interface Imagery {
   file: string;
   bounds?: [number, number, number, number];
   viewToUv: [number[], number[]];
+  cover?: boolean; // A map of the land cover instead of a photograph.
 }
 
 export interface Vegetation {
@@ -40,7 +41,7 @@ function placement({ sections }: Structure) {
 
 // All garage identifiers share a single texture and draw call. Numbering
 // denotes the rendered bays and makes no claim about team assignments.
-function garageSigns(group: T.Group, pits: Structure) {
+function garageSigns(group: T.Group, pits: Structure, place: string) {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 512;
@@ -66,7 +67,7 @@ function garageSigns(group: T.Group, pits: Structure) {
     }
     if (i === pits.sections.length - 1) {
       ctx.font = 'italic bold 90px Arial';
-      ctx.fillText('FormulaRL   /   SPA', 512, 411);
+      ctx.fillText(`FormulaRL   /   ${place.split('-')[0].toUpperCase()}`, 512, 411, 1000);
       const sign = new T.PlaneGeometry(9.6, 1.37);
       const uv = sign.attributes.uv;
       for (let j = 0; j < uv.count; j++) uv.setY(j, (uv.getY(j) * 144 + 29) / 512);
@@ -82,15 +83,15 @@ function garageSigns(group: T.Group, pits: Structure) {
 }
 
 // Hoardings along the front of a grandstand, one texture for all panels.
-function hoardings(group: T.Group, stand: Structure) {
+function hoardings(group: T.Group, stand: Structure, place: string, corners: string[]) {
   const canvas = document.createElement('canvas');
   canvas.width = 2048;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  for (const [i, [back, ink, text]] of [['#0d1f45', '#eef0ea', 'FormulaRL'], ['#e9e8e1', '#1d2126', 'Spa-Francorchamps'],
-    ['#c9481f', '#f4f2ea', 'FormulaRL'], ['#23272b', '#d7d9d3', 'La Source · Raidillon · Blanchimont']].entries()) {
+  for (const [i, [back, ink, text]] of [['#0d1f45', '#eef0ea', 'FormulaRL'], ['#e9e8e1', '#1d2126', place],
+    ['#c9481f', '#f4f2ea', 'FormulaRL'], ['#23272b', '#d7d9d3', corners.join(' · ') || place]].entries()) {
     ctx.fillStyle = back;
     ctx.fillRect(0, i * 128, 2048, 128);
     ctx.fillStyle = ink;
@@ -110,7 +111,7 @@ function hoardings(group: T.Group, stand: Structure) {
 }
 
 export function buildings(definitions: Structure[], operations: T.Group, raceWeekend: T.Group,
-                          activityTime: { value: number }) {
+                          activityTime: { value: number }, place: string, corners: string[]) {
   const group = new T.Group();
   const concrete = '#a9a79d', steel = '#3b4044', fascia = '#cfcec6', shadow = '#1f2326';
   const people = spectator();
@@ -332,7 +333,7 @@ export function buildings(definitions: Structure[], operations: T.Group, raceWee
     }
     const structure = batch.finish();
     if (structure) weathered(structure.material);
-    if (stand) hoardings(group, definition);
+    if (stand) hoardings(group, definition, place, corners);
     equipment.finish();
     tyres.finish();
     const spectators = crowd.finish();
@@ -346,7 +347,7 @@ export function buildings(definitions: Structure[], operations: T.Group, raceWee
       panes.name = name + ' glazing';
       windows.forEach((transform, i) => panes.setMatrixAt(i, transform));
       group.add(panes);
-      garageSigns(group, definition);
+      garageSigns(group, definition, place);
     }
   }
   if (flags.length) {

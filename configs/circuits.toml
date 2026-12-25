@@ -1,0 +1,68 @@
+# Circuits of the platform. Paths are relative to the repository root and point to
+# local, ignored artifacts. ``split`` says what learned drivers may be told about a
+# circuit: "train", "development" (tuned on, never trained on) or "holdout".
+# ``scripts.record_laps`` drives a circuit with every driver that supports it. The viewer
+# shows those laps in the order of the drivers, then the laps listed here.
+
+[drivers.learned]
+name = "Generalized policy, 12 circuits"
+checkpoint = "outputs/limit/banked/multi12/checkpoints/distilled"
+
+[drivers.learned-seven]
+name = "Generalized policy, 7 circuits"
+checkpoint = "outputs/limit/banked/multi-95-mirror/checkpoints/distilled"
+
+# It completes no lap of the other circuits it was tried on.
+[drivers.learned-spa]
+name = "Spa specialist policy"
+checkpoint = "outputs/limit/banked/distilled-95-large/checkpoints/distilled"
+circuits = ["spa"]
+
+[drivers.numerical]
+name = "Numerical driver"
+
+# Estimates grip while driving and starts from the faster plan of a circuit.
+[drivers.adaptive]
+name = "Adaptive driver"
+adaptive = true
+
+[circuits.spa]
+name = "Spa-Francorchamps"
+split = "train"
+geometry = "outputs/spa_simulation/spa_v4.npz"
+plan = "outputs/limit/banked/plan-kerb60/tyre-95/plan.npz"
+fast_plan = "outputs/limit/banked/plan-kerb60-97/tyre-97/plan.npz"
+start_m = 6922.4 # Painted finish line, 26 m before station 0.
+
+[[circuits.spa.laps]]
+driver = "Numerical driver, 97% plan"
+replay = "outputs/limit/banked/ctl-97-flying/seed_1.csv"
+
+[circuits.silverstone]
+name = "Silverstone"
+split = "development"
+geometry = "outputs/other_tracks/silverstone_v2.npz"
+plan = "outputs/other_tracks/silverstone_v2-plan/tyre-95/plan.npz"
+fast_plan = "outputs/other_tracks/silverstone_v2-plan-97/tyre-97/plan.npz"
+bounds = [52.055, -1.045, 52.092, -0.985] # South, west, north, east.
+crs = "EPSG:27700"
+edges = "cache/independent/silverstone/tum_silverstone.csv"
+positions = "cache/independent/silverstone/openf1_2025_qualifying.csv"
+pit_building = "Silverstone Wing"
+source = "OpenF1 2025 British Grand Prix qualifying"
+geometry_credit = "OpenF1 (CC BY-NC-SA 4.0) and TUM racetrack database (LGPL-3.0), modified"
+start_m = 12.0 # Median start of twelve timed laps, about 10 m either way.
+elevation = "LIDAR Composite DTM 1 m, © Environment Agency copyright and/or database right 2022. All rights reserved. Open Government Licence v3.0"
+
+[circuits.yas-marina]
+name = "Yas Marina"
+split = "development"
+# The published centreline predates the 2021 rebuild and fits the present map to 7.6 m.
+geometry = "outputs/other_tracks/tum/YasMarina.npz"
+plan = "outputs/other_tracks/tum/plans/YasMarina/tyre-95/plan.npz"
+bounds = [24.455, 54.585, 24.485, 54.625]
+crs = "EPSG:32640"
+edges = "cache/independent/tum_tracks/YasMarina.csv"
+source = "TUM racetrack database, YasMarina"
+geometry_credit = "TUM racetrack database (LGPL-3.0), modified"
+elevation = "Copernicus GLO-30, provided under COPERNICUS by the European Union and ESA"

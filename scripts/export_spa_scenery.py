@@ -159,6 +159,28 @@ def terrain_height(xy, low, high, step, grid):
     return np.where(supported, height, np.nan)
 
 
+def sections_model(grid_xy, axis, z, matrix, translation, origin, center):
+    """Bays of a long building along a map ``axis``, in viewer coordinates."""
+    count = len(grid_xy)
+    local = (grid_xy - translation) @ np.linalg.inv(matrix).T
+    direction = (axis @ np.linalg.inv(matrix).T) * (1, -1)
+    heading = np.arctan2(direction[0], direction[1])
+    middle = local[count // 2]
+    closest = center[np.argmin(np.linalg.norm(center[:, :2] - middle, axis=1)), :2]
+    side = np.sign(((closest - middle) * (1, -1)) @ (np.cos(heading), -np.sin(heading)))
+    view_xy = (local - origin[:2]) * (1, -1)
+    sections = np.column_stack(
+        (
+            view_xy[:, 0],
+            z - origin[2],
+            view_xy[:, 1],
+            np.full(count, heading),
+            np.full(count, np.linalg.norm(direction)),
+        )
+    )
+    return {"sections": sections.tolist(), "trackSide": int(side)}
+
+
 def roof_models(source, matrix, translation, origin, center, low, high, step, ground):
     photo_bounds = []
     for path in sorted(source.glob("orthophoto_2024_map_*.tif")):
@@ -177,24 +199,6 @@ def roof_models(source, matrix, translation, origin, center, low, high, step, gr
         z = terrain_height(grid_xy, low, high, step, ground)
         if not np.all(np.isfinite(z)):
             continue
-        local = (grid_xy - translation) @ np.linalg.inv(matrix).T
-        direction = (axis @ np.linalg.inv(matrix).T) * (1, -1)
-        heading = np.arctan2(direction[0], direction[1])
-        middle = local[len(local) // 2]
-        closest = center[np.argmin(np.linalg.norm(center[:, :2] - middle, axis=1)), :2]
-        side = np.sign(
-            ((closest - middle) * (1, -1)) @ (np.cos(heading), -np.sin(heading))
-        )
-        view_xy = (local - origin[:2]) * (1, -1)
-        sections = np.column_stack(
-            (
-                view_xy[:, 0],
-                z - origin[2],
-                view_xy[:, 1],
-                np.full(count, heading),
-                np.full(count, np.linalg.norm(direction)),
-            )
-        )
         models.append(
             {
                 "name": name,
@@ -202,8 +206,7 @@ def roof_models(source, matrix, translation, origin, center, low, high, step, gr
                 "width": width,
                 "height": height,
                 "roof": roof,
-                "sections": sections.tolist(),
-                "trackSide": int(side),
+                **sections_model(grid_xy, axis, z, matrix, translation, origin, center),
             }
         )
         across = np.array([axis[1], -axis[0]]) / np.linalg.norm(axis) * width / 2

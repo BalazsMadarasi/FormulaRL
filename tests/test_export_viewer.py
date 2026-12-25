@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from formularl.spa_track import DEFAULT_SPA_GEOMETRY, SpaTrack
-from scripts.export_spa_viewer import (
+from scripts.export_viewer import (
     GEOMETRY,
     SPA_GEOMETRY_SHA256,
     measured_columns,
@@ -47,7 +47,7 @@ def test_wing_follows_the_zones_of_the_plan_that_was_driven(tmp_path):
     output.mkdir()
     track = SpaTrack.__new__(SpaTrack)
     track.geometry_sha256, track.length_m = "test", 1000.0
-    replay_asset(replay, output, track)
+    replay_asset(replay, output, track, start_m=90)
     lines = (output / "replay.csv").read_text().splitlines()
     assert [line.rsplit(",", 1)[1] for line in lines] == ["drs", *"001010"]
 

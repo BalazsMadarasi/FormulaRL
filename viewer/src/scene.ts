@@ -1,9 +1,10 @@
 import * as T from 'three';
 import { buildings, type Imagery, type Structure, type Vegetation } from './buildings';
-import { circuitPosts, fixtures, tracksideMaterials } from './fixtures';
+import { circuitPosts, fixtures, spaFurniture, tracksideMaterials, type Furniture } from './fixtures';
 import { forest } from './forest';
 import { groundMaterial, trackMaterial } from './ground';
 import { canopyMask, outerTerrain, vergesideGrass, woodland } from './landscape';
+import { barriers, houses, startMarks, type Barrier, type House } from './mapped';
 import { skyDome, sunDirection, texturesReady } from './materials';
 import { gradeApron, gridNumbers, gridPaint, hairpinBarrier, paddock, pitPavement, pitStraight } from './pit';
 import type { Replay, ReplayFrame } from './replay';
@@ -18,12 +19,20 @@ interface Kerb {
   side: 'left' | 'right';
 }
 
+export interface Lap { id: string; file: string; driver: string; lapTime: number | null; banked: boolean | null }
+
 export interface Manifest {
   version: number;
+  id: string;
+  name: string;
+  startRow: number;
+  elevationSource: string;
+  laps: Lap[];
   origin: number[];
   length: number;
   geometrySha256: string;
   roadRows: number;
+  geometrySource: string;
   historicalEvidence: boolean;
   terrain: {
     tiles: { offset: number; vertices: number; indices: number }[];
@@ -32,17 +41,24 @@ export interface Manifest {
     vegetation?: Vegetation | null;
     structures?: Structure[];
     kerbs?: Kerb[];
+    houses?: House[];
+    barriers?: Barrier[];
+    corners?: { name: string; row: number }[];
+    relief?: { file: string; datum: number; inner: number[] };
   };
-  replay: { name: string; lapTime: number | null; banked: boolean | null };
-  ghost?: { name: string; lapTime: number | null } | null;
 }
+
+// The Walloon survey of Spa, for terrain exported without its own overview.
+const spaRelief = [762870, 625125, 1545, 2480];
+const spaCorners = [['La Source', 251], ['Eau Rouge', 735], ['Raidillon', 850], ['Les Combes', 1650], ['Bruxelles', 2040],
+  ['Pouhon', 2640], ['Fagnes', 3120], ['Stavelot', 3400], ['Blanchimont', 4300], ['Bus Stop', 4600]] as const;
 
 const lanes = 7;
 const centerLane = 3;
-async function asset(name: string): Promise<Response> {
+export async function asset(name: string): Promise<Response> {
   const response = await fetch(`${import.meta.env.BASE_URL}data/${name}`);
   if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
-    throw new Error(`Missing viewer asset ${name}. Run python -m scripts.export_spa_viewer from FormulaRL.`);
+    throw new Error(`Missing viewer asset ${name}. Run python -m scripts.export_viewer from FormulaRL.`);
   }
   return response;
 }
@@ -105,10 +121,10 @@ function roadPaint(data: Float32Array, rows: number): T.Mesh {
   return mesh;
 }
 
-function kerbs(data: Float32Array, ranges: Kerb[]) {
+function kerbs(data: Float32Array, ranges: Kerb[], second = '#e3b844') {
   const position: number[] = [];
   const colors: number[] = [];
-  const red = new T.Color('#b83c30'), yellow = new T.Color('#e3b844');
+  const red = new T.Color('#b83c30'), yellow = new T.Color(second);
   const edge = new T.Vector3(), outward = new T.Vector3();
   // Same crossfall and first metre as verges(). Extend the feet below it.
   function crossSection(row: number, column: number, width: number, taper: number, rise?: number[] | null) {
@@ -222,6 +238,56 @@ function terrainSampler(buffer: ArrayBuffer, tiles: Manifest['terrain']['tiles']
 
 const vergeWidths = [0, 1, 2, 4, 6, 8, 10];
 
+// Steel rail with posts along runs of points. ``inward`` is the side facing the road.
+function steelRails() {
+  const positions: number[] = [], colors: number[] = [];
+  const steel = new T.Color('#a2acaf'), post = new T.Color('#505956');
+  const profile = [[0, 0.19], [0.09, 0.28], [0.02, 0.39], [0.09, 0.48],
+    [0.02, 0.59], [0.09, 0.69], [0, 0.79], [-0.06, 0.79]];
+  function quad(a: T.Vector3, b: T.Vector3, c: T.Vector3, d: T.Vector3, tint: T.Color) {
+    for (const p of [a, b, c, b, d, c]) {
+      positions.push(p.x, p.y, p.z);
+      colors.push(tint.r, tint.g, tint.b);
+    }
+  }
+  function add(run: T.Vector3[], inwards: number) {
+    let previous: T.Vector3[] | undefined;
+    for (const [i, p] of run.entries()) {
+      const along = run[Math.min(i + 1, run.length - 1)].clone().sub(run[Math.max(0, i - 1)]);
+      along.y = 0;
+      along.normalize();
+      const inward = new T.Vector3(-along.z, 0, along.x).multiplyScalar(inwards);
+      const end = Math.min(i, run.length - 1 - i);
+      const section = profile.map(([x, y]) => {
+        const v = p.clone().addScaledVector(inward, x);
+        v.y += y - Math.max(0, 2 - end) * 0.47;
+        return v;
+      });
+      if (previous) {
+        for (let j = 1; j < section.length; j++) {
+          quad(previous[j - 1], previous[j], section[j - 1], section[j], steel);
+        }
+      }
+      if (end >= 2) {
+        const foot = p.clone().addScaledVector(inward, -0.05);
+        foot.y -= 0.45;
+        const a = foot.clone().addScaledVector(along, -0.075), b = foot.clone().addScaledVector(along, 0.075);
+        const up = new T.Vector3(0, 1.21, 0);
+        quad(a, b, a.clone().add(up), b.clone().add(up), post);
+      }
+      previous = section;
+    }
+  }
+  function finish() {
+    const geometry = new T.BufferGeometry();
+    geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+    geometry.computeVertexNormals();
+    return new T.Mesh(geometry, new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide }));
+  }
+  return { add, finish };
+}
+
 // Anchor to the rendered six-metre verge line.
 function guardrails(verge: T.BufferGeometry, rows: number, trees: Float32Array | null, structures: Structure[],
                     road: Float32Array, materials?: ReturnType<typeof tracksideMaterials>) {
@@ -229,17 +295,8 @@ function guardrails(verge: T.BufferGeometry, rows: number, trees: Float32Array |
   details?.boards(road, verge, rows, vergeWidths.length, vergeWidths.indexOf(4));
   const pos = verge.getAttribute('position');
   const stands = structures.filter(s => s.kind === 'grandstand').flatMap(s => s.sections);
-  const positions: number[] = [], colors: number[] = [];
-  const steel = new T.Color('#a2acaf'), post = new T.Color('#505956');
-  const profile = [[0, 0.19], [0.09, 0.28], [0.02, 0.39], [0.09, 0.48],
-    [0.02, 0.59], [0.09, 0.69], [0, 0.79], [-0.06, 0.79]];
+  const rails = steelRails();
   const stride = vergeWidths.length, offset = vergeWidths.indexOf(6);
-  function quad(a: T.Vector3, b: T.Vector3, c: T.Vector3, d: T.Vector3, tint: T.Color) {
-    for (const p of [a, b, c, b, d, c]) {
-      positions.push(p.x, p.y, p.z);
-      colors.push(tint.r, tint.g, tint.b);
-    }
-  }
   for (const side of [0, 1]) {
     const run: T.Vector3[] = [];
     let spectator = false;
@@ -247,32 +304,7 @@ function guardrails(verge: T.BufferGeometry, rows: number, trees: Float32Array |
       if (run.length >= 12) {
         if (spectator || run.length >= 38) details?.fence(run);
         if (run.length >= 24 && !spectator) details?.cushion(run, side);
-        let previous: T.Vector3[] | undefined;
-        for (const [i, p] of run.entries()) {
-          const along = run[Math.min(i + 1, run.length - 1)].clone().sub(run[Math.max(0, i - 1)]);
-          along.y = 0;
-          along.normalize();
-          const inward = new T.Vector3(-along.z, 0, along.x).multiplyScalar(side ? -1 : 1);
-          const end = Math.min(i, run.length - 1 - i);
-          const section = profile.map(([x, y]) => {
-            const v = p.clone().addScaledVector(inward, x);
-            v.y += y - Math.max(0, 2 - end) * 0.47;
-            return v;
-          });
-          if (previous) {
-            for (let j = 1; j < section.length; j++) {
-              quad(previous[j - 1], previous[j], section[j - 1], section[j], steel);
-            }
-          }
-          if (end >= 2) {
-            const foot = p.clone().addScaledVector(inward, -0.05);
-            foot.y -= 0.45;
-            const a = foot.clone().addScaledVector(along, -0.075), b = foot.clone().addScaledVector(along, 0.075);
-            const up = new T.Vector3(0, 1.21, 0);
-            quad(a, b, a.clone().add(up), b.clone().add(up), post);
-          }
-          previous = section;
-        }
+        rails.add(run, side ? -1 : 1);
       }
       run.length = 0;
       spectator = false;
@@ -309,11 +341,7 @@ function guardrails(verge: T.BufferGeometry, rows: number, trees: Float32Array |
     }
     flush();
   }
-  const geometry = new T.BufferGeometry();
-  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
-  geometry.computeVertexNormals();
-  const mesh = new T.Mesh(geometry, new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide }));
+  const mesh = rails.finish();
   mesh.name = 'Illustrative guardrails';
   if (details) mesh.add(details.finish());
   return mesh;
@@ -373,13 +401,22 @@ function verges(data: Float32Array, rows: number, sample: ReturnType<typeof terr
 }
 
 function terrain(buffer: ArrayBuffer, manifest: Manifest, photo: T.Texture | null, road: Float32Array,
-                 trees: Float32Array | null, relief: ArrayBuffer | null, pits?: Structure) {
+                 trees: Float32Array | null, relief: ArrayBuffer | null, furniture: Furniture, pits?: Structure) {
   const group = new T.Group(), props = new T.Group(), operations = new T.Group(), raceWeekend = new T.Group();
   const imagery = manifest.terrain.imagery, matrix = imagery?.viewToUv;
   const weights = matchesSpa(manifest.geometrySha256, manifest.roadRows) ? runoffWeights(manifest.roadRows) : undefined;
   // The spatial index uses XZ only, so it stays valid while the apron is graded.
   const sample = terrainSampler(buffer, manifest.terrain.tiles);
   let planted = trees, distant: Float32Array | null = null, canopy: T.Texture | null = null;
+  const { cover } = imagery ?? {};
+  if (cover && imagery && trees) canopy = canopyMask(trees, imagery);
+  if (relief && imagery?.bounds && relief.byteLength === 524296 && (pits || cover)) {
+    const { datum = manifest.origin[2] + 0.954, inner = spaRelief } = manifest.terrain.relief ?? {};
+    const outer = outerTerrain(relief, imagery, sample, datum, inner, Boolean(pits));
+    group.add(outer.mesh);
+    distant = outer.trees;
+  }
+  if (cover) circuitPosts(props, road, sample, furniture);
   if (pits) {
     for (const tile of manifest.terrain.tiles) gradeApron(new Float32Array(buffer, tile.offset, tile.vertices * 6), pits);
     props.add(hairpinBarrier(sample));
@@ -389,13 +426,8 @@ function terrain(buffer: ArrayBuffer, manifest: Manifest, photo: T.Texture | nul
       planted = woodland(photo, imagery, sample, road, trees, props, manifest.terrain.structures ?? []);
       canopy = canopyMask(planted, imagery);
     }
-    if (relief && imagery?.bounds && relief.byteLength === 524296) {
-      const outer = outerTerrain(relief, imagery, sample, manifest.origin[2] + 0.954);
-      group.add(outer.mesh);
-      distant = outer.trees;
-    }
   }
-  const material = groundMaterial(photo, canopy, pits ? pitPavement(pits) : undefined);
+  const material = groundMaterial(photo, canopy, pits ? pitPavement(pits) : undefined, cover);
   const shoulder = new T.Mesh(verges(road, manifest.roadRows, sample, matrix, weights), material);
   shoulder.receiveShadow = true;
   for (const tile of manifest.terrain.tiles) {
@@ -419,22 +451,44 @@ function terrain(buffer: ArrayBuffer, manifest: Manifest, photo: T.Texture | nul
   return { group, props, operations, raceWeekend, shoulder, planted, distant };
 }
 
-export async function loadScene() {
-  const manifest: Manifest = await (await asset('manifest.json')).json();
-  if (manifest.version !== 1) throw new Error('Unsupported viewer export version. Regenerate the viewer assets.');
-  const buffer = async (name: string) => (await asset(name)).arrayBuffer();
+// Ground cover under a point, read once from the exported map.
+function coverReader(photo: T.Texture, imagery: Imagery) {
+  const { width, height } = photo.image as HTMLImageElement;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true })!;
+  context.drawImage(photo.image as HTMLImageElement, 0, 0);
+  const { data } = context.getImageData(0, 0, width, height);
+  const [[a, b, c], [d, e, f]] = imagery.viewToUv;
+  /** Whether anything but turf or fields covers the ground here. */
+  return (x: number, z: number) => {
+    const i = Math.floor((a * x + b * z + c) * width), j = Math.floor((1 - d * x - e * z - f) * height);
+    if (i < 0 || j < 0 || i >= width || j >= height) return true;
+    const k = (j * width + i) * 4;
+    return data[k] > 90 || data[k + 1] > 90 || data[k + 3] < 200;
+  };
+}
+
+export async function loadScene(id: string) {
+  const own = (name: string) => asset(`${id}/${name}`);
+  const manifest: Manifest = await (await own('manifest.json')).json();
+  if (manifest.version !== 2) throw new Error('Unsupported viewer export version. Regenerate the viewer assets.');
+  const buffer = async (name: string) => (await own(name)).arrayBuffer();
   const { imagery, vegetation, structures = [] } = manifest.terrain;
   const isSpa = matchesSpa(manifest.geometrySha256, manifest.roadRows);
-  const [road, ground, csv, ghostCsv, photo, trees, relief] = await Promise.all([
-    buffer(manifest.replay.banked ? 'road-banked.bin' : 'road.bin'),
+  const [road, ground, photo, trees, relief] = await Promise.all([
+    buffer(manifest.laps[0]?.banked ? 'road-banked.bin' : 'road.bin'),
     manifest.terrain.tiles.length ? buffer('terrain.bin') : null,
-    asset('replay.csv').then(response => response.text()),
-    manifest.ghost ? asset('ghost.csv').then(response => response.text()) : null,
-    imagery ? new T.TextureLoader().loadAsync(`${import.meta.env.BASE_URL}data/${imagery.file}`) : null,
+    imagery ? new T.TextureLoader().loadAsync(`${import.meta.env.BASE_URL}data/${id}/${imagery.file}`) : null,
     vegetation?.count ? buffer(vegetation.file) : null,
-    imagery?.bounds && isSpa ? fetch(new URL('../spa-relief.bin', import.meta.url)).then(r => r.arrayBuffer()) : null,
+    manifest.terrain.relief ? buffer(manifest.terrain.relief.file) : imagery?.bounds && isSpa ? fetch(new URL('../spa-relief.bin', import.meta.url)).then(r => r.arrayBuffer()) : null,
   ]);
-  if (photo) { photo.colorSpace = T.SRGBColorSpace; photo.anisotropy = 8; }
+  if (photo) {
+    photo.anisotropy = 8;
+    if (imagery?.cover) photo.premultiplyAlpha = false;
+    else photo.colorSpace = T.SRGBColorSpace;
+  }
   if (road.byteLength !== manifest.roadRows * lanes * 6 * 4) {
     throw new Error('Viewer assets are incomplete. Regenerate the viewer export.');
   }
@@ -448,6 +502,14 @@ export async function loadScene() {
   }
   const elevation: [number, number] = [bounds.min.y, bounds.max.y];
   const pits = ground && isSpa ? structures.find(s => s.kind === 'pits') : undefined;
+  const corners = isSpa ? spaCorners.map(([name, row]) => ({ name, row })) : manifest.terrain.corners ?? [];
+  const covered = photo && imagery?.cover ? coverReader(photo, imagery) : null;
+  const spacing = manifest.length / (manifest.roadRows - 1);
+  const furniture: Furniture = isSpa ? spaFurniture : {
+    bridges: [manifest.startRow],
+    posts: Array.from({ length: Math.floor(manifest.length / 260) }, (_, i) => Math.round((i + 0.5) * 260 / spacing)),
+    title: manifest.name.toUpperCase(),
+  };
   const windTime = { value: 0 };
   const scene = new T.Scene();
   const haze = new T.Color(0.47, 0.53, 0.6);
@@ -457,22 +519,32 @@ export async function loadScene() {
     trackMaterial(pits ? gridPaint : '', pits ? gridNumbers() : null));
   surface.receiveShadow = true;
   scene.add(surface, roadPaint(data, manifest.roadRows));
+  if (!pits) scene.add(startMarks(data, manifest.roadRows, manifest.startRow));
   // Kerbs with a width were measured. Earlier tracks use illustrative ones.
   const measured = manifest.terrain.kerbs?.filter(kerb => kerb.width) ?? [];
   const ranges = measured.length ? measured : isSpa ? spaKerbs : manifest.terrain.kerbs ?? [];
-  if (ranges.length) scene.add(kerbs(data, ranges));
+  if (ranges.length) scene.add(kerbs(data, ranges, isSpa ? undefined : '#dcdbd4'));
 
   let updateGrass = (_: T.Vector3) => {}, updateStands = (_: T.Vector3) => {};
   if (ground) {
     const treeData = trees ? new Float32Array(trees) : null;
-    const land = terrain(ground, manifest, photo, data, treeData, relief, pits);
-    land.shoulder.add(guardrails(land.shoulder.geometry, manifest.roadRows, treeData, structures, data,
+    const land = terrain(ground, manifest, photo, data, treeData, relief, furniture, pits);
+    if (!covered) land.shoulder.add(guardrails(land.shoulder.geometry, manifest.roadRows, treeData, structures, data,
       pits ? tracksideMaterials() : undefined));
-    const trackside = buildings(structures, land.operations, land.raceWeekend, windTime);
+    const trackside = buildings(structures, land.operations, land.raceWeekend, windTime, manifest.name,
+      isSpa ? ['La Source', 'Raidillon', 'Blanchimont'] : corners.slice(0, 3).map(corner => corner.name));
+    if (manifest.terrain.houses?.length) trackside.group.add(houses(manifest.terrain.houses));
+    if (manifest.terrain.barriers?.length) {
+      const rails = steelRails();
+      trackside.group.add(barriers(manifest.terrain.barriers, centers, rails.add), rails.finish());
+    }
     trackside.group.add(land.operations, land.raceWeekend, land.props);
     if (pits) {
       trackside.group.add(pitStraight(data, tracksideMaterials(), land.operations));
-      updateGrass = vergesideGrass(land.shoulder, manifest.roadRows, windTime);
+      updateGrass = vergesideGrass(land.shoulder, manifest.roadRows, windTime,
+        row => row < 440 || row > manifest.roadRows - 240);
+    } else if (covered) {
+      updateGrass = vergesideGrass(land.shoulder, manifest.roadRows, windTime, (_, x, z) => covered(x, z));
     }
     updateStands = trackside.updateStands;
     trackside.group.traverse(node => {
@@ -492,20 +564,21 @@ export async function loadScene() {
   sky.frustumCulled = false;
   sky.renderOrder = -10;
   scene.add(car.root, sky);
-  const ghost = ghostCsv ? vehicle() : null;
+  const ghost = vehicle();
   const veil = new T.MeshStandardMaterial({ color: '#7fd0ff', emissive: '#1f6f9f', transparent: true, roughness: 0.4 });
-  ghost?.root.traverse(node => {
+  ghost.root.traverse(node => {
     if (!(node instanceof T.Mesh)) return;
     // Hide its contact shadow. A ghost has none.
     if (node.material.transparent) node.visible = false;
     node.material = veil;
     node.castShadow = node.receiveShadow = false;
   });
-  if (ghost) scene.add(ghost.root);
+  ghost.root.visible = false;
+  scene.add(ghost.root);
   await texturesReady();
 
   // Lay rubber where the car actually drives.
-  function setReplay(replay: Replay) {
+  function layRubber(replay: Replay) {
     const line = surface.geometry.getAttribute('line') as T.BufferAttribute;
     const offsets = new Float32Array(centers.length);
     const right = new T.Vector3(), delta = new T.Vector3(), n = centers.length;
@@ -540,12 +613,11 @@ export async function loadScene() {
 
   const updateCar = (frame: ReplayFrame) => pose(car, frame);
   function updateGhost(frame: ReplayFrame, shown: boolean) {
-    if (!ghost) return;
     // Two cars in the same place would flicker, so it appears once they part.
     veil.opacity = 0.5 * T.MathUtils.smoothstep(frame.position.distanceTo(car.root.position), 2.5, 7);
     ghost.root.visible = shown && veil.opacity > 0.01;
     if (ghost.root.visible) pose(ghost, frame);
   }
 
-  return { scene, car, sky, sunDirection, manifest, csv, ghostCsv, centers, elevation, windTime, setReplay, updateCar, updateGhost, updateGrass, updateStands };
+  return { scene, car, sky, sunDirection, manifest, corners, centers, elevation, windTime, bridges: furniture.bridges, layRubber, updateCar, updateGhost, updateGrass, updateStands };
 }

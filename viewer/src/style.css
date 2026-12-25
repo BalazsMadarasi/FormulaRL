@@ -44,10 +44,10 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   font: inherit; font-size: 14px; cursor: pointer; transition: background .2s, color .2s;
 }
 .views button:hover { color: #fff; }
-.views #ghost { margin-left: 6px; }
+.views #ghost, .views #charts { margin-left: 6px; }
 .views button#ghost[aria-pressed="true"] { background: rgb(127 208 255 / .3); color: #fff; }
 .views button[aria-pressed="true"] { background: rgb(255 255 255 / .92); color: #101418; }
-.views button:focus-visible, .credits a:focus-visible, #scrub:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.setup :focus-visible, .views button:focus-visible, .credits a:focus-visible, #scrub:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 .credits {
   position: fixed; right: max(24px, env(safe-area-inset-right)); bottom: 26px; max-width: 250px; margin: 0;
@@ -55,8 +55,61 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   text-shadow: 0 1px 6px rgb(0 0 0 / .7);
 }
 .credits a { color: inherit; text-underline-offset: 2px; }
-.idle .views, .idle #scrub { opacity: 0; }
-.idle .views:focus-within, .idle #scrub:focus-visible { opacity: 1; }
+[hidden] { display: none !important; }
+
+.setup, #map, #telemetry { position: fixed; border-radius: 16px; background: rgb(10 13 16 / .42); backdrop-filter: blur(14px); }
+.setup { left: max(24px, env(safe-area-inset-left)); top: 24px; width: 248px; padding: 12px 16px 14px; font-size: 13px; transition: opacity .6s; }
+.setup label { display: grid; gap: 3px; margin-top: 9px; }
+.setup label:first-child { margin-top: 0; }
+#live-options { margin-top: 9px; }
+.setup label span { font-size: 12px; opacity: .75; }
+.setup select {
+  width: 100%; padding: 6px 8px; border: 1px solid rgb(255 255 255 / .16); border-radius: 8px;
+  background: rgb(10 13 16 / .5); color: #fff; font: inherit; cursor: pointer; text-overflow: ellipsis;
+}
+.setup select:disabled { opacity: .55; cursor: default; }
+.setup select option { background: #11161a; }
+.circuit select { font-size: 17px; font-weight: 600; }
+.modes { display: flex; gap: 2px; margin-top: 10px; padding: 3px; border-radius: 10px; background: rgb(255 255 255 / .09); }
+.modes:not(:has(button:not([hidden]))) { display: none; }
+.modes button { flex: 1 1 auto; padding: 5px 8px; border: 0; border-radius: 7px; background: none; color: rgb(255 255 255 / .82); font: inherit; cursor: pointer; }
+.modes button[aria-pressed="true"] { background: rgb(255 255 255 / .92); color: #101418; }
+#go { width: 100%; margin-top: 11px; padding: 8px; border: 0; border-radius: 8px; background: #fff; color: #101418; font: inherit; font-weight: 600; cursor: pointer; }
+.running #go { background: rgb(255 255 255 / .16); color: #fff; }
+#status { margin: 9px 0 0; line-height: 1.4; opacity: .9; }
+#status:empty { display: none; }
+.running #status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: #ff5a47; }
+
+#map { right: max(24px, env(safe-area-inset-right)); top: 24px; margin: 0; padding: 10px 12px 6px; text-align: center; pointer-events: none; }
+#map svg { display: block; width: 178px; height: 178px; }
+#map p { height: 17px; margin: 4px 0 0; font-size: 13px; }
+#map path { fill: none; stroke-linejoin: round; }
+#map .edge { stroke: rgb(0 0 0 / .45); }
+#map .road { stroke: rgb(255 255 255 / .85); }
+#map .start { stroke: #fff; }
+#map .car { fill: #e8743b; stroke: #fff; }
+#map .rival { fill: #3f9bdc; stroke: rgb(255 255 255 / .8); }
+
+#telemetry { right: max(24px, env(safe-area-inset-right)); top: 256px; width: min(472px, 100vw - 260px); padding: 12px 16px 10px; background: rgb(17 22 26 / .86); }
+#telemetry svg { display: block; width: 100%; height: auto; cursor: crosshair; touch-action: pan-y; }
+#telemetry text { fill: rgb(255 255 255 / .66); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+#telemetry .title { fill: rgb(255 255 255 / .85); }
+#telemetry .grid line { stroke: rgb(255 255 255 / .12); }
+#telemetry path { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+#telemetry .lap { stroke: #e8743b; }
+#telemetry .other { stroke: #3f9bdc; }
+#telemetry .gap { stroke: rgb(255 255 255 / .85); stroke-width: 1.5; }
+#telemetry .cursor { stroke: rgb(255 255 255 / .8); }
+#telemetry .hover { stroke: rgb(255 255 255 / .4); }
+.legend { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; font-size: 13px; }
+.legend .rival-part { display: flex; align-items: center; gap: 7px; margin-left: 12px; }
+.key { width: 14px; height: 3px; border-radius: 2px; }
+.key.lap { background: #e8743b; }
+.key.other { background: #3f9bdc; }
+.tip { position: absolute; right: 16px; top: 12px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+
+.idle .views, .idle #scrub, .idle .setup { opacity: 0; }
+.idle .views:focus-within, .idle #scrub:focus-visible, .idle.running .setup, .idle .setup:has(:focus-visible) { opacity: 1; }
 .idle .credits { opacity: .55; }
 .idle { cursor: none; }
 
@@ -67,6 +120,9 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #curtain.open { opacity: 0; pointer-events: none; }
 
 @media (max-width: 860px) {
+  .setup { width: 200px; }
+  #map svg { width: 96px; height: 96px; }
+  #telemetry { top: 168px; }
   .views { bottom: 198px; }
   #scrub { bottom: 248px; width: calc(100vw - 48px); }
   #speed { font-size: 46px; }

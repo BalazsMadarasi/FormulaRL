@@ -81,11 +81,10 @@ function csvRows(csv: string): string[][] {
   return rows;
 }
 
-export function readReplay(
-  csv: string, name: string, origin: number[], elevation: [number, number], lapTime: number | null = null,
-): Replay {
-  const [header, ...records] = csvRows(csv.replace(/^\uFEFF/, ''));
-  if (!header || !records.length) throw new Error('The replay CSV has no samples.');
+/** A replay that grows by one CSV record at a time, for files and live laps alike. */
+export function replayBuilder(
+  header: string[], name: string, origin: number[], elevation: [number, number], lapTime: number | null = null,
+) {
   const columns = new Map(header.map((label, index) => [label.trim(), index]));
   const has = (names: readonly string[]) => names.every((key) => columns.has(key));
   const timeKey = has(['time_s']) ? 'time_s' : 'elapsed_s';
@@ -95,14 +94,17 @@ export function readReplay(
     : ['normal_x', 'normal_y', 'normal_z'];
   if (!has([timeKey, 'x_m', 'y_m', 'z_m', ...normals]) ||
       (!fullForward && !has(['heading_rad', 'body_forward_z']))) {
-    throw new Error('Choose a Spa trajectory CSV containing time, XYZ, forward direction and surface normals.');
+    throw new Error('Choose a trajectory CSV containing time, XYZ, forward direction and surface normals.');
   }
 
   const samples: Sample[] = [];
-  let outcome = '';
-  let detail = '';
-  for (const [index, record] of records.entries()) {
-    const row = index + 2;
+  const replay: Replay = {
+    name, samples, duration: 0, lapTime, outcome: '', detail: '',
+    minimumLoads: !has(['front_normal_n', 'rear_normal_n']) && has(['min_front_normal_n', 'min_rear_normal_n']),
+  };
+  let row = 1, start = 0;
+  function push(record: string[]) {
+    row++;
     if (record.length !== header.length) throw new Error(`Row ${row} has the wrong number of columns.`);
     const value = (key: string) => record[columns.get(key) ?? -1]?.trim() ?? '';
     const number = (key: string): number | null => {
@@ -115,7 +117,8 @@ export function readReplay(
       if (numeric === null) throw new Error(`Row ${row} needs a finite ${key}.`);
       return numeric;
     };
-    const time = required(timeKey);
+    if (!samples.length) start = required(timeKey);
+    const time = required(timeKey) - start;
     if (time < 0 || time < (samples.at(-1)?.time ?? 0)) {
       throw new Error(`Replay timestamps must be nonnegative and ordered (row ${row}).`);
     }
@@ -130,7 +133,7 @@ export function readReplay(
         required('x_m') - origin[0], required('z_m') - origin[2], origin[1] - required('y_m'),
       );
       if (position.y < elevation[0] - 25 || position.y > elevation[1] + 25) {
-        throw new Error(`Row ${row} has an elevation outside the Spa viewer's local datum range.`);
+        throw new Error(`Row ${row} has an elevation outside the circuit's range.`);
       }
       const up = new Vector3(required(normals[0]), required(normals[2]), -required(normals[1]));
       const forwardZ = required('body_forward_z');
@@ -151,33 +154,32 @@ export function readReplay(
     if (!samples.length && !pose) throw new Error('The replay needs a valid initial surface pose.');
     const last = samples.at(-1);
     if (last && time === last.time) samples.pop();
-    samples.push({ time, pose: pose ?? (last?.time === time ? last.pose : null), values, distance: 0 });
+    const before = samples.at(-1);
+    const sample = { time, pose: pose ?? (last?.time === time ? last.pose : null), values, distance: before?.distance ?? 0 };
+    if (before?.pose && sample.pose) {
+      const forward = new Vector3(0, 0, -1).applyQuaternion(before.pose.rotation);
+      sample.distance += forward.dot(new Vector3().subVectors(sample.pose.position, before.pose.position));
+    }
+    samples.push(sample);
+    replay.duration = time;
     const rowOutcome = value('outcome');
     if (rowOutcome || [value('terminated'), value('truncated')].some((v) => v.toLowerCase() === 'true')) {
-      outcome = rowOutcome || (value('truncated').toLowerCase() === 'true' ? 'truncated' : 'terminated');
-      detail = [value('physics_status'), value('projection_status')]
+      replay.outcome = rowOutcome || (value('truncated').toLowerCase() === 'true' ? 'truncated' : 'terminated');
+      replay.detail = [value('physics_status'), value('projection_status')]
         .filter((status) => status && status !== 'ok').join(' · ');
     }
   }
-  const start = samples[0].time;
-  const movement = new Vector3();
-  const forward = new Vector3();
-  let distance = 0;
-  for (const [i, sample] of samples.entries()) {
-    sample.time -= start;
-    const previous = samples[i - 1]?.pose;
-    if (previous && sample.pose) {
-      movement.subVectors(sample.pose.position, previous.position);
-      forward.set(0, 0, -1).applyQuaternion(previous.rotation);
-      distance += movement.dot(forward);
-    }
-    sample.distance = distance;
-  }
-  return {
-    name, samples, duration: samples.at(-1)!.time, lapTime,
-    outcome: outcome || 'unreported', detail,
-    minimumLoads: !has(['front_normal_n', 'rear_normal_n']) && has(['min_front_normal_n', 'min_rear_normal_n']),
-  };
+  return { replay, push };
+}
+
+export function readReplay(
+  csv: string, name: string, origin: number[], elevation: [number, number], lapTime: number | null = null,
+): Replay {
+  const [header, ...records] = csvRows(csv.replace(/^\uFEFF/, ''));
+  if (!header || !records.length) throw new Error('The replay CSV has no samples.');
+  const { replay, push } = replayBuilder(header, name, origin, elevation, lapTime);
+  for (const record of records) push(record);
+  return replay;
 }
 
 export function lowerSample(replay: Replay, time: number): number {

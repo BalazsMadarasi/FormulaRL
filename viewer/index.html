@@ -5,10 +5,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#07090b">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M5 26 13 6h5l-8 20zm10 0 8-20h5l-8 20z' fill='%23f0531c'/%3E%3C/svg%3E">
-    <title>FormulaRL · Spa-Francorchamps</title>
+    <title>FormulaRL</title>
   </head>
   <body>
-    <canvas id="scene" aria-label="A Formula car driving a lap of Spa-Francorchamps"></canvas>
+    <canvas id="scene"></canvas>
+    <form class="setup" onsubmit="return false">
+      <label class="circuit"><span>Circuit</span><select id="circuit"></select></label>
+      <div class="modes" role="group" aria-label="Source of the lap">
+        <button type="button" data-mode="replay" aria-pressed="true" hidden>Replay</button>
+        <button type="button" data-mode="live" aria-pressed="false" hidden>Live simulation</button>
+      </div>
+      <label><span>Driver</span><select id="driver"></select></label>
+      <label><span>Compare with</span><select id="against"></select></label>
+      <div id="live-options" hidden>
+        <label><span>Road</span><select id="grip"></select></label>
+        <button type="button" id="go">Start</button>
+      </div>
+      <p id="status" role="status"></p>
+    </form>
+    <figure id="map"></figure>
+    <section id="telemetry" aria-label="Telemetry comparison" hidden></section>
     <div class="readout">
       <dl class="pedals">
         <div id="throttle"><dt>Throttle</dt><dd class="bar"></dd><dd class="percent">0%</dd></div>
@@ -29,13 +45,15 @@
       <button type="button" data-view="trackside" aria-pressed="false">Trackside</button>
       <button type="button" data-view="helicopter" aria-pressed="false">Helicopter</button>
       <button type="button" id="ghost" aria-pressed="true" title="Show or hide the ghost car (G)" hidden>Ghost</button>
+      <button type="button" id="charts" aria-pressed="false" title="Show or hide the telemetry (T)">Telemetry</button>
     </nav>
     <p class="credits">
-      Terrain and imagery © <a href="https://geoportail.wallonie.be/" target="_blank" rel="noopener">Service public de Wallonie</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>.
-      Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>.
+      <span data-circuit="spa">Terrain and imagery © <a href="https://geoportail.wallonie.be/" target="_blank" rel="noopener">Service public de Wallonie</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>.</span>
+      <span data-circuit="map" hidden>Elevation: <span id="elevation"></span>, through <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a>. Track: <span id="geometry"></span>.</span>
+      Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>.
       Scans by <a href="https://polyhaven.com/" target="_blank" rel="noopener">Poly Haven</a>.
     </p>
-    <div id="curtain" role="status">Loading Spa-Francorchamps…</div>
+    <div id="curtain" role="status">Loading…</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -46,15 +46,17 @@ const palette = `
 `;
 const countryside = `
   uniform sampler2D coverMap;
-  vec3 countryside(vec2 p) {
-    float wood = texture2D(coverMap, p / ${coverSpan.toFixed(1)} + .5).r;
+  vec3 fields(vec2 p) {
     // Fields: large plots that differ in crop and cut.
     vec2 q = mat2(.83,-.56,.56,.83) * p + 34. * vec2(valueNoise(p*.006), valueNoise(p.yx*.006));
     float plot = hash21(floor(q / vec2(190., 130.)) + 7.);
     vec3 field = mix(meadow * (.8 + .5*plot), hay, .75 * smoothstep(.55, .95, plot));
-    field *= .84 + .32 * valueNoise(p * .045);
+    return field * (.84 + .32 * valueNoise(p * .045));
+  }
+  vec3 countryside(vec2 p) {
+    float wood = texture2D(coverMap, p / ${coverSpan.toFixed(1)} + .5).r;
     vec3 crowns = canopy * (.6 + .9 * valueNoise(p * .16));
-    return mix(field, crowns, wood);
+    return mix(fields(p), crowns, wood);
   }
 `;
 
@@ -72,9 +74,11 @@ export function distantMaterial() {
 }
 
 // Aerial photography decides what covers the ground. Close-up photographs of
-// turf, stone and asphalt supply how it looks.
-export function groundMaterial(photo: T.Texture | null, canopy: T.Texture | null, pavement?: T.Texture) {
+// turf, stone and asphalt supply how it looks. Without a photograph, a map of the
+// land cover does: paved, sand, vegetation (fields, then woods) and dry land.
+export function groundMaterial(photo: T.Texture | null, canopy: T.Texture | null, pavement?: T.Texture, mapped = false) {
   const material = new T.MeshStandardMaterial({ roughness: 1, map: photo });
+  if (mapped) Object.assign((material as unknown as { defines: object }).defines, { LAND_COVER: '' });
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, {
       coverMap: { value: countrysideMap() }, canopyShade: { value: canopy }, pitMap: { value: pavement },
@@ -100,7 +104,12 @@ export function groundMaterial(photo: T.Texture | null, canopy: T.Texture | null
         float dry = smoothstep(.45, .95, broad * .62 + patchy * .38);
         vec3 aerial = vec3(.08, .1, .04);
         float known = 0., cover = 0., built = 0.;
-        #ifdef USE_MAP
+        #ifdef LAND_COVER
+          vec4 mapped = texture2D(map, vMapUv);
+          vec2 inside = min(vMapUv, 1. - vMapUv);
+          known = smoothstep(0., .03, min(inside.x, inside.y) + patchy * .004);
+          cover = max(texture2D(canopyShade, vMapUv).a, smoothstep(.62, .95, mapped.b));
+        #elif defined(USE_MAP)
           vec4 photo = texture2D(map, vMapUv);
           vec3 around = texture2D(map, vMapUv, 4.5).rgb;
           vec2 grid = vMapUv * vec2(1830., 2610.) - vec2(125., 70.);
@@ -128,11 +137,24 @@ export function groundMaterial(photo: T.Texture | null, canopy: T.Texture | null
         vec3 land = mix(turf, floor_, max(cover * .9, dark * .55));
         land = mix(land, tar * clamp(light * 5., .7, 1.7), grey * built * known * (1. - cover) * (1. - smoothstep(.006, .02, slope)));
         float stony = 0., paved = 0.;
+        #ifdef LAND_COVER
+          // Ragged borders hide the metre cells of the map.
+          float wander = .3 * (patchy - .5) + .14 * (fine - .5);
+          stony = smoothstep(.42, .58, mapped.g + wander);
+          paved = smoothstep(.44, .56, mapped.r + .3 * wander);
+          land = mix(turf, fields(site) * mix(vec3(1.), blades, .3 + .5 * close), smoothstep(.2, .45, mapped.b + wander));
+          land = mix(land, floor_, cover * .9);
+          land = mix(land, stones, stony);
+          land = mix(land, tar, paved);
+          land = mix(vec3(.018, .034, .042), land, smoothstep(.4, .6, mapped.a));
+        #endif
 
         // The verge: a ragged lip of asphalt, then turf or the surveyed runoff.
         float ragged = vergeWidth + .16 * (fine - .5) + .1 * (patchy - .5);
         float near = 1. - smoothstep(6.4, 9., vergeWidth);
-        land = mix(land, turf, near);
+        #ifndef LAND_COVER
+          land = mix(land, turf, near);
+        #endif
         float total = dot(zone, vec4(1.));
         if (total > 0.) {
           float w = vergeWidth;
