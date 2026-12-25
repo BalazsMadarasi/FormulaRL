@@ -311,7 +311,7 @@ def build(
     output: Path,
     source: str,
     *,
-    edges: Path | None = None,
+    edges: Path | np.ndarray | None = None,
     dtm: list[Path] | None = None,
     osm: Path | None = None,
     crs: str = "EPSG:27700",
@@ -319,19 +319,20 @@ def build(
 ):
     if output.exists():
         raise FileExistsError(output)
+    if edges is not None and not isinstance(edges, np.ndarray):
+        table, name = np.loadtxt(edges, delimiter=","), edges.name
+    else:
+        table, name = edges, "invented"
     if laps is None:
-        # Published centreline alone: a flat circuit in its own coordinates.
-        table = np.loadtxt(edges, delimiter=",")
+        # A centreline alone: a flat circuit in its own coordinates.
         path, spread = closed_path(np.c_[table[:, :2], np.zeros(len(table))]), None
     else:
         path, spread = pooled_path(laps)
     sides = np.tile((half_width_m, -half_width_m), (len(path), 1))
     evidence = {}
     if edges is not None:
-        path, sides, evidence["edges"] = published_road(
-            path, np.loadtxt(edges, delimiter=",")
-        )
-        evidence["edges"]["file"] = edges.name
+        path, sides, evidence["edges"] = published_road(path, table)
+        evidence["edges"]["file"] = name
     crossfall = np.zeros(len(path))
     placement = {}
     if osm:
@@ -369,7 +370,9 @@ def build(
         "evidence_codes": np.array(
             [
                 (
-                    BOUNDARY_SOURCES.index("interpolation" if edges else "nominal"),
+                    BOUNDARY_SOURCES.index(
+                        "interpolation" if table is not None else "nominal"
+                    ),
                     0,
                     BANK_SOURCES.index("lidar_2022" if dtm else "zero_assumption"),
                 )
@@ -382,15 +385,15 @@ def build(
     manifest = {
         "schema_version": GEOMETRY_VERSION,
         "status": "provisional path with "
-        + ("published widths" if edges else "assumed edges")
+        + ("assumed edges" if edges is None else "published widths")
         + "; not a surveyed circuit",
         "source": source,
         "geometry_sha256": sha256(output.read_bytes()).hexdigest(),
         "simulation_horizontal_length_m": length,
         "reference_3d_length_m": length,
-        "assumed_half_width_m": None if edges else half_width_m,
+        "assumed_half_width_m": half_width_m if edges is None else None,
         **({"measured_surface": evidence["surface"]} if dtm else {}),
-        **({"edge_registration": evidence["edges"]} if edges else {}),
+        **({} if edges is None else {"edge_registration": evidence["edges"]}),
         **placement,
         "drs_zones_m": drs_zones(path, laps, wings) if wings else [],
         "sample_lateral_rms_m": spread,
@@ -400,6 +403,84 @@ def build(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     return manifest
+
+
+def random_circuit(seed: int) -> np.ndarray:
+    """Invented flat circuit as rows of x, y, right and left width in metres.
+
+    A ring of corners is pushed in and out. Narrow spikes on it become hairpins in
+    both directions and small offsets become chicanes. Every corner gets its own
+    radius. Drawn again until no two stretches of road come close.
+    """
+    rng = np.random.default_rng(seed)
+    while True:
+        count = rng.integers(7, 11)
+        angle = 2 * np.pi * (np.arange(count) + rng.uniform(-0.3, 0.3, count)) / count
+        reach = rng.uniform(380, 620) * rng.uniform(0.55, 1.25, count)
+        ring = np.column_stack((np.cos(angle), 0.75 * np.sin(angle))) * reach[:, None]
+        kinds = rng.permutation(
+            ["hairpin"] * rng.integers(2, 4)
+            + ["chicane"] * rng.integers(1, 3)
+            + [""] * count
+        )[:count]
+        corners = []
+        for a, b, kind in zip(ring, np.roll(ring, -1, 0), kinds):
+            corners.append((*a, rng.uniform(18, 140)))
+            along = (b - a) / np.linalg.norm(b - a)
+            across, middle = along[::-1] * (-1, 1), a + rng.uniform(0.4, 0.6) * (b - a)
+            side = rng.choice((-1, 1))
+            if kind == "hairpin":
+                half, tip = rng.uniform(22, 38), rng.uniform(110, 260) * side * across
+                lean = rng.uniform(-60, 60) * along
+                radius = rng.uniform(12.5, 20)
+                corners += [
+                    (*(middle - half * along), rng.uniform(15, 40)),
+                    (*(middle - radius * along + tip + lean), radius),
+                    (*(middle + radius * along + tip + lean), radius),
+                    (*(middle + half * along), rng.uniform(15, 40)),
+                ]
+            elif kind == "chicane":
+                half, step = rng.uniform(12, 35), rng.uniform(5, 14) * side * across
+                corners += [
+                    (*(middle - half * along - step), rng.uniform(14, 60)),
+                    (*(middle + half * along + step), rng.uniform(14, 60)),
+                ]
+        corners = np.array(corners)
+        points, radii = corners[:, :2], corners[:, 2]
+        back, ahead = np.roll(points, 1, 0) - points, np.roll(points, -1, 0) - points
+        before, after = np.linalg.norm(back, axis=1), np.linalg.norm(ahead, axis=1)
+        back, ahead = back / before[:, None], ahead / after[:, None]
+        half = np.arccos(np.clip((back * ahead).sum(axis=1), -1, 1)) / 2
+        # The arc of a corner may use up to half of both neighbouring straights.
+        cut = np.minimum(radii / np.tan(half), 0.49 * np.minimum(before, after))
+        if (cut * np.tan(half)).min() < 11.5:
+            continue
+        path = []
+        for i in range(len(points)):
+            share = np.linspace(0, 1, 40)[:, None]
+            enter, leave = points[i] + cut[i] * back[i], points[i] + cut[i] * ahead[i]
+            centre = points[i] + (back[i] + ahead[i]) * cut[i] / (
+                2 * np.cos(half[i]) ** 2
+            )
+            arc = (1 - share) * (enter - centre) + share * (leave - centre)
+            arc *= cut[i] * np.tan(half[i]) / np.linalg.norm(arc, axis=1)[:, None]
+            path.append(centre + arc)
+        road = closed_path(
+            np.column_stack((np.concatenate(path), np.zeros(40 * len(points))))
+        )
+        road = closed_path(gaussian_filter1d(road, 5.0 / STEP_M, axis=0, mode="wrap"))
+        length = len(road) * STEP_M
+        near = cKDTree(road[::8, :2]).query_pairs(26.0, output_type="ndarray") * 4.0
+        apart = np.abs(near[:, 0] - near[:, 1])
+        apart = np.minimum(apart, length - apart)
+        # Points this far along the road may only be close within a hairpin.
+        if 2800 < length < 6500 and not (apart > 95).any():
+            break
+    smooth = gaussian_filter1d(
+        rng.normal(size=(len(road), 2)), 120 / STEP_M, 0, mode="wrap"
+    )
+    width = np.clip(6 + 0.8 * smooth / smooth.std(), 4.8, 7.5)
+    return np.column_stack((road[:, :2], width))[::10]
 
 
 def main() -> None:
@@ -412,6 +493,7 @@ def main() -> None:
     parser.add_argument("--source", required=True, help="Session the laps come from")
     parser.add_argument("--half-width", type=float, default=6.0)
     parser.add_argument("--edges", type=Path, help="TUM racetrack database CSV")
+    parser.add_argument("--random", type=int, metavar="SEED", help="Invent a circuit")
     parser.add_argument("--dtm", type=Path, nargs="+", help="Elevation GeoTIFFs")
     parser.add_argument(
         "--osm", type=Path, help="Overpass JSON, places the track on the map"
@@ -425,8 +507,10 @@ def main() -> None:
         laps = [lap[["x", "y", "z"]].to_numpy() for lap in groups]
         if "drs" in groups[0]:
             wings = [lap["drs"].to_numpy(float) for lap in groups]
+    elif args.random is not None:
+        args.edges = random_circuit(args.random)
     elif not args.edges:
-        parser.error("Give --positions, --edges or both")
+        parser.error("Give --positions, --edges or both, or --random")
     if args.dtm and not args.osm:
         parser.error("--dtm needs --osm to place the path on the map")
     manifest = build(

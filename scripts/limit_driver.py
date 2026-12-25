@@ -141,6 +141,12 @@ def main() -> None:
     learn.add_argument(
         "--mirror", action="store_true", help="Also learn every decision reflected"
     )
+    learn.add_argument(
+        "--hidden-grip",
+        action="store_true",
+        help="Drive on roads whose grip differs from the plan",
+    )
+    learn.add_argument("--start", type=Path, help="Checkpoint to continue from")
     learn.add_argument("--network", type=int, nargs="+", help="Hidden layer sizes")
     for command in (plan, drive, learn):
         command.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -185,6 +191,10 @@ def main() -> None:
     overrides = {"n_envs": args.n_envs, "device": args.device, "seed": args.seed}
     if args.network:
         overrides["network_arch"] = tuple(args.network)
+    if args.n_envs:
+        # Only a later PPO run uses this. It has to divide the smaller rollout.
+        size = min(config.ppo.batch_size, args.n_envs * config.ppo.n_steps)
+        overrides["ppo"] = replace(config.ppo, batch_size=size)
     config = replace(
         config,
         output_dir=str(args.output_dir),
@@ -196,6 +206,8 @@ def main() -> None:
         iterations=args.iterations,
         start_speed_max=args.start_speed_max,
         mirror=args.mirror,
+        hidden_grip=args.hidden_grip,
+        start=args.start,
         circuits=[tuple(map(str, pair)) for pair in args.circuit or []],
     )
     print(result["checkpoint"])

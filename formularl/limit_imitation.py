@@ -3,21 +3,33 @@
 Every decision is labelled by the controller, whoever is driving. The learner
 takes over a growing share of cars, so its own mistakes enter the data with the
 corrections that a driver at the limit would make.
+
+Cars may also drive on roads with hidden grip. Then the teacher slows down for the grip
+that a driver could know, and the learner reads the same target speeds.
 """
 
 from dataclasses import replace
+from multiprocessing import get_context
 from pathlib import Path
 from time import perf_counter
 
 import numpy as np
 import torch
 
+from formularl.adaptive_driver import (
+    NODE_M,
+    SHARES,
+    ScheduledController,
+    load_library,
+)
 from formularl.batch_env import OUTCOMES, BatchSpaEnv
 from formularl.driving_env import SPA_OBSERVATION_FIELDS, SPA_PLAN_OBSERVATION_FIELDS
 from formularl.limit_controller import LimitController
+from formularl.spa_racing_plan import RacingPlan
 from formularl.training import (
     _json_write,
     configure_torch,
+    load_policy,
     make_model,
     make_vec_env,
     run_metadata,
@@ -25,6 +37,7 @@ from formularl.training import (
 )
 from formularl.training_config import TrainingConfig
 
+Array = np.ndarray
 # Episode bookkeeping carries no driving information.
 MASKED = [
     SPA_OBSERVATION_FIELDS.index(name) for name in ("lap_progress", "time_remaining")
@@ -32,6 +45,13 @@ MASKED = [
 STD_FLOOR = 0.02
 # Errors that cost the same in the loss, in normalized steering and pedal units.
 ACTION_SCALE = (0.02, 0.15)
+# Hidden roads: share of cars with the planned grip everywhere, lowest grip of a whole
+# road, slippery stretches per car with their lengths (m) and grip, share of them that
+# the driver knows beforehand, distance (m) until it notices the others, and the error
+# of the grip it believes.
+PLANNED, POOREST, STRETCHES, STRETCH_M = 0.25, 0.74, 4, (60.0, 500.0)
+STRETCH_GRIP, KNOWN, NOTICE_M = (0.75, 0.97), 0.6, (5.0, 40.0)
+BELIEF_ERROR = (-0.06, 0.02)
 
 
 def mirror_map() -> tuple[np.ndarray, np.ndarray]:
@@ -62,12 +82,70 @@ def mirror_map() -> tuple[np.ndarray, np.ndarray]:
     return np.array(order), np.array(signs, dtype=np.float32)
 
 
+class HiddenRoads:
+    """A road for every car whose grip differs from the plan, and its driver's belief."""
+
+    def __init__(self, env: BatchSpaEnv, library: tuple, seed: int):
+        self.controller = ScheduledController(env.dynamics, env.plan, library)
+        self.env, self.rng = env, np.random.default_rng(seed)
+        size = STRETCHES, env.num_envs
+        self.begin, self.length, self.factor, self.late = np.zeros((4, *size))
+        self.known, self.error = np.zeros(size, dtype=bool), np.zeros(size[1])
+        env.grip_at = self.grip
+
+    def draw(self, cars: Array) -> None:
+        """New roads for some cars, which start at a speed that their driver chose."""
+        rng, size = self.rng, (STRETCHES, len(cars))
+        usual = rng.random(len(cars)) < PLANNED
+        poor = rng.uniform(POOREST, 1, len(cars)) * (rng.random(len(cars)) < 0.6)
+        self.env.grip[cars] = np.where(usual | (poor == 0), 1.0, poor)
+        self.begin[:, cars] = rng.uniform(0, self.env.track.length_m, size)
+        self.length[:, cars] = rng.uniform(*STRETCH_M, size)
+        there = (rng.random(size) < 0.6) & ~usual
+        self.factor[:, cars] = np.where(there, rng.uniform(*STRETCH_GRIP, size), 1.0)
+        self.known[:, cars] = rng.random(size) < KNOWN
+        self.late[:, cars] = rng.uniform(*NOTICE_M, size) * ~self.known[:, cars]
+        self.error[cars] = np.where(usual, 0.0, rng.uniform(*BELIEF_ERROR, len(cars)))
+        self.expect()
+        target = self.controller._target(self.env.point.station)[0][cars]
+        target *= rng.uniform(0.75, 1.02, len(cars))
+        speed = self.env.state[3, cars]
+        self.env.state[3, cars] = np.maximum(np.minimum(speed, target), 10.0)
+
+    def _within(self, station: Array, late: Array | float = 0.0) -> Array:
+        length = self.env.track.length_m
+        return np.mod(station - self.begin - late, length) < self.length
+
+    def grip(self, station: Array) -> Array:
+        return np.where(self._within(station), self.factor, 1.0).min(axis=0)
+
+    def expect(self) -> None:
+        """Tell the controller what the drivers believe about the road ahead."""
+        station = self.env.point.station
+        seen = self.known | self._within(station, self.late)
+        shares = [
+            np.where(seen & self._within(station + ahead, self.late), self.factor, 1.0)
+            for ahead in NODE_M * np.arange(self.controller.nodes)
+        ]
+        shares = np.min(shares, axis=1).T * self.env.grip[:, None]
+        shares = np.clip(shares + self.error[:, None], SHARES[0], 1.0)
+        self.controller.expect(station, shares)
+        self.controller.adopt(station)
+
+    def observe(self) -> Array:
+        self.expect()
+        return self.controller.retarget(self.env.observe(), self.env.point)
+
+
 class Fleet:
     """Cars on one or more circuits, each labelled by the controller for its plan."""
 
-    def __init__(self, envs: list[BatchSpaEnv]):
-        self.envs = envs
-        self.controllers = [LimitController(env.dynamics, env.plan) for env in envs]
+    def __init__(self, envs: list[BatchSpaEnv], roads: list[HiddenRoads] | None = None):
+        self.envs, self.roads = envs, roads
+        self.controllers = [
+            road.controller if roads else LimitController(env.dynamics, env.plan)
+            for env, road in zip(envs, roads or envs, strict=True)
+        ]
         ends = np.cumsum([env.num_envs for env in envs])
         self.count = int(ends[-1])
         self.parts = [
@@ -75,7 +153,11 @@ class Fleet:
         ]
 
     def reset(self) -> np.ndarray:
-        return np.concatenate([env.reset() for env in self.envs])
+        observations = [env.reset() for env in self.envs]
+        for i, road in enumerate(self.roads or []):
+            road.draw(np.arange(self.envs[i].num_envs))
+            observations[i] = road.observe()
+        return np.concatenate(observations)
 
     def labels(self) -> np.ndarray:
         return np.concatenate(
@@ -84,13 +166,95 @@ class Fleet:
 
     def step(self, actions: np.ndarray):
         done, infos, observations = [], [], []
-        for env, part in zip(self.envs, self.parts):
+        for i, (env, part) in enumerate(zip(self.envs, self.parts, strict=True)):
             env.step_async(actions[part])
             observation, _, ended, info = env.step_wait()
+            if self.roads:
+                if ended.any():
+                    self.roads[i].draw(np.flatnonzero(ended))
+                observation = self.roads[i].observe()
             observations.append(observation)
             done.append(ended)
             infos += info
         return np.concatenate(observations), np.concatenate(done), infos
+
+
+def _circuit_env(config: TrainingConfig, start_speed_max: float | None):
+    env = make_vec_env(config).venv
+    if start_speed_max is not None:
+        env.start_speeds = (env.start_speeds[0], start_speed_max)
+    return env
+
+
+def _library(env: BatchSpaEnv, config: TrainingConfig) -> tuple:
+    return load_library(Path(config.spa_plan_path), env.plan, env.dynamics)
+
+
+def _serve(pipe, configs: list[TrainingConfig], start_speed_max, hidden) -> None:
+    """Drive some circuits of a fleet in a process of their own."""
+    torch.set_num_threads(1)
+    envs = [_circuit_env(config, start_speed_max) for config in configs]
+    roads = None
+    if hidden:
+        roads = [
+            HiddenRoads(env, _library(env, config), config.seed)
+            for env, config in zip(envs, configs, strict=True)
+        ]
+    fleet = Fleet(envs, roads)
+    pipe.send([controller.fraction for controller in fleet.controllers])
+    while (request := pipe.recv()) is not None:
+        name, *arguments = request
+        pipe.send(getattr(fleet, name)(*arguments))
+    pipe.close()
+
+
+class ParallelFleet:
+    """A ``Fleet`` whose circuits are spread over processes. Cars keep their order."""
+
+    def __init__(
+        self, configs: list[TrainingConfig], start_speed_max, workers: int, hidden=False
+    ):
+        context = get_context("spawn")
+        shares = np.array_split(np.arange(len(configs)), min(workers, len(configs)))
+        ends = np.cumsum([sum(configs[i].n_envs for i in share) for share in shares])
+        self.count = int(ends[-1])
+        self.parts = [slice(a, b) for a, b in zip([0, *ends[:-1]], ends, strict=True)]
+        self.pipes, self.workers = [], []
+        for share in shares:
+            here, there = context.Pipe()
+            chosen = [configs[i] for i in share]
+            worker = context.Process(
+                target=_serve,
+                args=(there, chosen, start_speed_max, hidden),
+                daemon=True,
+            )
+            worker.start()
+            there.close()
+            self.pipes.append(here)
+            self.workers.append(worker)
+        self.fractions = [f for pipe in self.pipes for f in pipe.recv()]
+
+    def _ask(self, name: str, *arguments) -> list:
+        for pipe, *mine in zip(self.pipes, *arguments, strict=True):
+            pipe.send((name, *mine))
+        return [pipe.recv() for pipe in self.pipes]
+
+    def reset(self) -> np.ndarray:
+        return np.concatenate(self._ask("reset"))
+
+    def labels(self) -> np.ndarray:
+        return np.concatenate(self._ask("labels"))
+
+    def step(self, actions: np.ndarray):
+        replies = self._ask("step", [actions[part] for part in self.parts])
+        observations, done, infos = zip(*replies, strict=True)
+        infos = [info for part in infos for info in part]
+        return np.concatenate(observations), np.concatenate(done), infos
+
+    def close(self) -> None:
+        for pipe, worker in zip(self.pipes, self.workers, strict=True):
+            pipe.send(None)
+            worker.join()
 
 
 def distill(
@@ -105,6 +269,9 @@ def distill(
     start_speed_max: float | None = None,
     circuits: list[tuple[str, str]] | None = None,
     mirror: bool = False,
+    workers: int = 6,
+    hidden_grip: bool = False,
+    start: Path | None = None,
 ) -> dict:
     """Fit the PPO actor and write a bundle usable for evaluation and fine-tuning.
 
@@ -113,6 +280,9 @@ def distill(
     ``circuits`` adds geometry and plan files, each driven by ``config.n_envs`` cars.
     ``mirror`` also learns every decision reflected, since car and rules are symmetric
     but a circuit may have its tight corners on one side only.
+    ``workers`` processes share the circuits.
+    ``hidden_grip`` drives on roads that differ from the plan, see ``HiddenRoads``.
+    ``start`` continues from the actor and normalization of another checkpoint.
     """
     if (
         config.vec_env != "batch"
@@ -134,41 +304,59 @@ def distill(
     config = replace(config, device=device)
     metadata = run_metadata(config, device)
     vector = make_vec_env(config)
+    # Only for shapes and normalization. The fleet has its own environments.
     env = vector.venv
     assert isinstance(env, BatchSpaEnv)
     vector.norm_reward = False
     model = make_model(config, vector)
     policy = model.policy
-    fleet = Fleet(
-        [env]
-        + [
-            make_vec_env(
-                replace(config, spa_geometry_path=track, spa_plan_path=plan)
-            ).venv
-            for track, plan in circuits or []
-        ]
-    )
-    if start_speed_max is not None:
-        for member in fleet.envs:
-            member.start_speeds = (member.start_speeds[0], start_speed_max)
+    if start is not None:
+        learned, normalization, _ = load_policy(start, device)
+        policy.load_state_dict(learned.policy.state_dict())
+        vector.obs_rms = normalization.obs_rms
+        normalization.close()
+    configs = [config] + [
+        # Each circuit draws its own starts.
+        replace(
+            config,
+            spa_geometry_path=track,
+            spa_plan_path=plan,
+            seed=config.seed + 1000 * number,
+        )
+        for number, (track, plan) in enumerate(circuits or [], start=1)
+    ]
+    if hidden_grip:
+        # The workers cannot start processes of their own to solve missing libraries.
+        for member in configs:
+            _library(_circuit_env(member, None), member)
+    fleet = ParallelFleet(configs, start_speed_max, workers, hidden_grip)
     rng = np.random.default_rng(config.seed)
     metadata["limit_imitation"] = {
-        "teacher": "formularl.limit_controller.LimitController",
-        "teacher_tyre_fraction": fleet.controllers[0].fraction,
+        "teacher": "formularl.adaptive_driver.ScheduledController"
+        if hidden_grip
+        else "formularl.limit_controller.LimitController",
+        "teacher_tyre_fraction": fleet.fractions[0],
         "circuits": [
             {
-                "geometry_sha256": member.track.geometry_sha256,
-                "plan": member.plan.metadata["plan_sha256"],
+                "geometry": str(member.spa_geometry_path),
+                "plan": RacingPlan.load(Path(member.spa_plan_path)).metadata[
+                    "plan_sha256"
+                ],
             }
-            for member in fleet.envs
+            for member in configs
         ],
         "iterations": iterations,
         "steps": steps,
         "updates": updates,
         "batch_size": batch_size,
         "warmup": warmup,
-        "start_speeds_mps": env.start_speeds,
+        "start_speeds_mps": (
+            env.start_speeds[0],
+            start_speed_max or env.start_speeds[1],
+        ),
         "mirror": mirror,
+        "hidden_grip": hidden_grip,
+        "start": start and str(start),
     }
 
     count, width = fleet.count, env.observation_space.shape[0]
@@ -219,7 +407,7 @@ def distill(
                 for i in np.flatnonzero(done)
             ]
         raw, target = np.concatenate(raw), np.concatenate(target)
-        if iteration < warmup:
+        if iteration < warmup and start is None:
             vector.obs_rms.update(raw)
             if mirror:
                 vector.obs_rms.update(raw[:, order] * signs)
@@ -278,5 +466,6 @@ def distill(
     save_checkpoint(final, model, config, metadata, [], kind="limit-imitation")
     _json_write(output / "metadata.json", metadata)
     _json_write(output / "learning_curve.json", history)
+    fleet.close()
     vector.close()
     return {"checkpoint": final, "history": history}

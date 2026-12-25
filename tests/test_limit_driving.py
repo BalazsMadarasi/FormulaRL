@@ -13,7 +13,7 @@ from formularl.adaptive_driver import AdaptiveDriver
 from formularl.batch_env import OUTCOMES, BatchDynamics, BatchSpaEnv
 from formularl.driving_env import SPA_PLAN_OBSERVATION_FIELDS, FormulaDrivingEnv
 from formularl.limit_controller import LimitController
-from formularl.limit_imitation import Fleet, mirror_map
+from formularl.limit_imitation import Fleet, HiddenRoads, mirror_map
 from formularl.spa_minimum_time import (
     MinimumTimeSettings,
     envelope_limits,
@@ -592,6 +592,43 @@ def test_fleet_steps_and_labels_every_circuit_like_its_own_environment(track, pl
         expected, *_ = alone.step(labels[3:])
         np.testing.assert_array_equal(observation[3:], expected)
     assert len(done) == len(infos) == 8
+
+
+def test_hidden_roads_teach_driving_for_the_grip_that_a_driver_could_know(
+    track, plan, adaptive
+):
+    env = FormulaDrivingEnv(track)
+    cars = BatchSpaEnv(
+        track,
+        env.parameters,
+        env.road,
+        40,
+        plan=plan,
+        section_length_m=300.0,
+        plan_speed_starts=1.0,
+    )
+    cars.seed(0)
+    known = adaptive().controller
+    library = known.speeds, known.pushes, known.tables, known.braking
+    fleet = Fleet([cars], [HiddenRoads(cars, library, 0)])
+    observation = fleet.reset()
+    road, target = (
+        fleet.roads[0],
+        SPA_PLAN_OBSERVATION_FIELDS.index("plan_target_speed"),
+    )
+    planned = cars.observe()
+    usual = (cars.grip == 1) & (road.factor == 1).all(axis=0) & (road.error == 0)
+    assert 0 < usual.sum() < 40
+    # The library holds the plan as its fastest entry.
+    np.testing.assert_allclose(observation[usual], planned[usual], atol=2e-4)
+    poor = cars.grip < 0.85
+    assert (observation[poor, target] < planned[poor, target] - 0.01).all()
+    outcomes = []
+    for _ in range(300):
+        _, done, infos = fleet.step(fleet.labels())
+        outcomes += [infos[i]["outcome"] for i in np.flatnonzero(done)]
+    assert len(outcomes) > 40
+    assert outcomes.count("section_complete") >= 0.95 * len(outcomes)
 
 
 def test_mirror_map_matches_a_reflected_circuit(tmp_path):
