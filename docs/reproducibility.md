@@ -275,8 +275,8 @@ The driver of the measured surface with the `banked` vehicle, trained on Spa onl
 
 Other circuits come from published centrelines and widths. `--positions` adds a CSV of
 pooled laps with columns `lap,x,y,z` in metres and optionally `drs`. `--dtm` and `--osm`
-add an elevation raster, which has only been tested on synthetic data. No script
-downloads the TUM and OpenF1 files.
+add an elevation raster. `scripts.acquire_circuit` downloads both for a circuit of
+`configs/circuits.toml`. No script downloads the TUM and OpenF1 files.
 
 ```powershell
 & $python -m scripts.build_provisional_track --edges cache/independent/tum_tracks/Austin.csv --source "TUM racetrack database, Austin" --output outputs/other_tracks/tum/Austin.npz
@@ -284,8 +284,13 @@ downloads the TUM and OpenF1 files.
 & $python -m scripts.limit_driver plan --drs --vehicle-profile banked --geometry outputs/other_tracks/tum/Austin.npz --config configs/training/spa_cornering.toml --output-dir outputs/other_tracks/tum/plans/Austin
 ```
 
-The current driver learns seven circuits in about 25 minutes. Repeat `--circuit` for
-Hockenheim, Melbourne, Sakhir, SaoPaulo and Sepang.
+The earlier driver learns seven circuits in about 25 minutes. Repeat `--circuit` for
+Hockenheim, Melbourne, Sakhir, SaoPaulo and Sepang. The current one, `multi12`, adds
+Zandvoort, BrandsHatch, MoscowRaceway, Nuerburgring and Sochi, with `--n-envs 64
+--iterations 105`, and takes about 55 minutes. Its evaluations use the last command below
+with `--seed 20261224`. Reports are in `outputs/limit/banked/evidence/multi12`. The reports of
+the adaptive driver, with the script and the commands that made them, are in
+`outputs/limit/banked/evidence/adaptive`.
 
 ```powershell
 & $python -m scripts.limit_driver distill --drs --vehicle-profile banked --geometry outputs/spa_simulation/spa_v4.npz --config configs/training/spa_cornering.toml --spa-plan outputs/limit/banked/plan-kerb60/tyre-95/plan.npz --circuit outputs/other_tracks/tum/Austin.npz outputs/other_tracks/tum/plans/Austin/tyre-95/plan.npz --device cuda --n-envs 128 --iterations 90 --network 512 512 --start-speed-max 34 --mirror --output-dir outputs/limit/banked/multi-95-mirror

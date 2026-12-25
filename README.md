@@ -39,10 +39,10 @@ compare it with the table above.
 
 Later work traced the white lines and kerbs of the whole lap from an aerial photograph
 and took height and crossfall from LiDAR. On that track the current policy laps from
-finish line to finish line in 102.787 s, 1.99 s slower than the median of twelve measured
-qualifying laps. It was trained on seven circuits and also completes laps on several it
-never saw, given a plan computed for each. It has no fresh independent qualification,
-still fails at Yas Marina and can lose the car when it starts a corner far too fast.
+finish line to finish line in 102.763 s, about 2 s slower than the median of twelve measured
+qualifying laps. It was trained on twelve circuits. Six others were kept sealed until it was
+chosen, and it completed 320 of 384 laps there, all but those at Mexico City, given a plan
+computed for each. An adaptive driver estimates the grip of the road while it drives.
 
 These results describe a simulator with a simplified car and provisional tracks.
 They do not estimate real Formula 1 lap times. See [research results](docs/research_results.md) for paired
@@ -103,13 +103,13 @@ within the 22 series or Node.js 24 and run the viewer in a WebGL 2 browser.
 
 ```powershell
 & $python -m pip install -e ".[geo]"
-& $python -m scripts.export_spa_viewer
+& $python -m scripts.export_viewer spa silverstone
 npm.cmd --prefix viewer ci --no-audit --no-fund
 .\scripts\launch_spa_viewer.cmd
 ```
 
-The [viewer guide](viewer/README.md) covers other laps, cameras
-and source attribution. The browser reads recorded samples.
+The [viewer guide](viewer/README.md) covers other circuits, live
+simulation, cameras and source attribution. The browser reads recorded or live samples.
 Simulation and policy inference run in Python.
 
 ## Project guide

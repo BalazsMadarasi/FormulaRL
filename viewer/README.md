@@ -1,13 +1,13 @@
-# FormulaRL Spa viewer
+# FormulaRL viewer
 
-A browser film of one recorded lap of Spa-Francorchamps. It opens on the car, drives the lap and starts over. The simulation and model inference stay in Python.
+A browser film of recorded and live laps. It opens on the car, drives the lap and starts over. The simulation and model inference stay in Python.
 
 ## Install and launch
 
 Use Node.js 22 (22.12 or later) or 24, npm, and a WebGL 2 browser. Run from the FormulaRL checkout, which contains `formularl`, `scripts`, and `outputs`. The exporter uses NumPy, SciPy, Rasterio, Pillow, and Shapely from the existing Python environment. For a fresh environment, use Python 3.11 or later and install the project's geographic extras with `python -m pip install -e ".[geo]"`.
 
 ```powershell
-& .\.venv\Scripts\python.exe -m scripts.export_spa_viewer
+& .\.venv\Scripts\python.exe -m scripts.export_viewer
 npm.cmd --prefix viewer ci --no-audit --no-fund
 .\scripts\launch_spa_viewer.cmd
 ```
@@ -16,13 +16,19 @@ Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The launcher uses the exist
 
 The exporter writes road meshes, terrain, the selected replay, a mipmapped aerial atlas source, tree instances and a manifest to the ignored `viewer/public/data` directory. Run the same command after changing the default replay or updating the local source cache. The manifest lists available assets and their coverage. `--dtm-dir` and `--scenery-dir` select alternate local source folders. Use `--no-scenery` for the plain DTM, `--no-terrain` for just the road and replay, or `--output outputs/spa_viewer/export-check` for a separate export.
 
-The page shows a flying lap between two crossings of the finish line. The exporter rejects a Spa lap that starts elsewhere. The first command records the default lap with the learned policy for the car with DRS on `spa_v4.npz`. The second drives the numerical controller on a faster plan, which the export shows as a translucent ghost car. Leave out `--ghost` to show one car. Pass another trajectory with `--replay`, add `--geometry` with the earlier track file if it was driven on one, and reload the page.
+The page shows one circuit at a time. `configs/circuits.toml` lists circuits, drivers and the laps to show. The drivers are a generalized policy trained on twelve circuits, an earlier one trained on seven, a specialist that only drives Spa, the numerical driver and the adaptive driver. To add a circuit, give it an entry with a map area, download its elevation and map data, record a lap per driver and export it. Spa keeps its own richer scenery and does not need the first command.
 
 ```powershell
-& .\.venv\Scripts\python.exe -m scripts.evaluate_agent --checkpoint outputs/limit/banked/multi-95-mirror/checkpoints/distilled --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/banked/policy-multi/flying-lap
-& .\.venv\Scripts\python.exe -m scripts.limit_driver evaluate --drs --vehicle-profile banked --geometry outputs/spa_simulation/spa_v4.npz --config configs/training/spa_cornering.toml --spa-plan outputs/limit/banked/plan-kerb60-97/tyre-97/plan.npz --scenarios configs/training/spa_flying_lap.toml --output-dir outputs/limit/banked/ctl-97-flying
-& .\.venv\Scripts\python.exe -m scripts.export_spa_viewer --ghost outputs/limit/banked/ctl-97-flying/seed_1.csv
+& .\.venv\Scripts\python.exe -m scripts.acquire_circuit silverstone
+& .\.venv\Scripts\python.exe -m scripts.record_laps spa silverstone
+& .\.venv\Scripts\python.exe -m scripts.export_viewer spa silverstone
 ```
+
+`--replay` exports another trajectory, with `--geometry` if it was driven on an earlier track file. The exporter rejects a lap that does not start at the circuit's timing line.
+
+## Live simulation
+
+`python -m scripts.live_server` simulates laps for the page on this computer. It serves the production build at [http://127.0.0.1:8765](http://127.0.0.1:8765), and the development page forwards to it when both run. Without it the page only offers replays. Pick Live simulation, a driver and a road, then Start. The driver is not told that the road has less grip. One lap runs at a time, and stopping it or closing the page ends it. The server only answers this computer. The adaptive driver needs a minute or two the first time on a circuit, and its look ahead can briefly run slower than real time.
 
 ## Controls
 
@@ -30,9 +36,9 @@ The corner readout shows the recorded throttle and brake inputs in percent, whet
 
 If the calibration laps are present, the readout also shows the median speed of twelve 2025 qualifying laps at the same place and the time lost to them since the start line. Only their reported speeds are used. `--measured-laps` selects another folder.
 
-With a ghost car, the readout adds the time lost to it at the same point of the lap. The Ghost button or the G key hides it. Both laps run on one clock from the start line.
+Choose the circuit, the lap and a second lap to compare in the top left. The second lap drives as a ghost car, and the readout adds the time lost to it at the same point of the lap. The Ghost button or the G key hides it. Both laps run on one clock from the start line.
 
-Pick a camera at the bottom of the screen: Chase, Onboard, Trackside or Helicopter. Keys `1` to `4` do the same, `C` steps through them and Space pauses. Drag the slider to move through the lap, or use the arrow keys while it has focus. The slider and camera buttons fade when the pointer rests. There are no graphics settings: the viewer lowers its resolution by itself when frames take longer than 21 ms.
+Pick a camera at the bottom of the screen: Chase, Onboard, Trackside or Helicopter. Keys `1` to `4` do the same, `C` steps through them and Space pauses. `T` or the Telemetry button shows the speed of both laps and the time between them over distance. Click there to jump to a place. Drag the slider to move through the lap, or use the arrow keys while it has focus. The slider and camera buttons fade when the pointer rests. There are no graphics settings: the viewer lowers its resolution by itself when frames take longer than 21 ms.
 
 ## Rendering
 
@@ -51,6 +57,8 @@ The car has the wheelbase, width and tyre sizes of a 2025 Formula 1 car, but its
 - The terrain uses the four cached SPW 2021–2022 bare-earth DTM rasters in EPSG:3812, redistributed as COGs by Mapterhorn. The exporter applies the registration from the simulation manifest, checks that it reproduces the station table eastings and northings, averages the source heights on a 5 m grid, and builds indexed tiles. Triangles with missing raster samples are omitted. DNG heights are lowered by the documented +0.954 m DNG-minus-telemetry fit as a visual approximation. The exporter also lowers terrain locally around the road to keep the surface clear. These changes apply to the terrain mesh. Data © Service public de Wallonie, CC BY 4.0. [SPW source catalogue](https://geoportail.wallonie.be/catalogue/a004e570-99d6-4fe5-b83d-49b774409278.html) · [Mapterhorn source recipe](https://github.com/mapterhorn/mapterhorn/tree/main/source-catalog/bewallonie) · [Registration and elevation comparison](../docs/track_reconstruction.md)
 
 ## Scenery and source attribution
+
+Other circuits take ground cover, trees, buildings, stands, barriers and corner names from OpenStreetMap, and terrain from the elevation model named on the page. Silverstone uses the LIDAR Composite DTM 1 m, © Environment Agency copyright and/or database right 2022, all rights reserved, under the Open Government Licence v3.0 and through Mapterhorn. Its road comes from OpenF1 (CC BY-NC-SA 4.0, no commercial use) and the TUM racetrack database (LGPL-3.0). Exports and builds contain this data and are not tracked. [Track reconstruction](../docs/track_reconstruction.md) lists the terms. Building heights without a map tag, tree positions within mapped woods and kerbs are illustrative. The rest of this section is about Spa.
 
 Six 1 September 2024 RGB clips in Lambert 72 reproject to the north-up Lambert 2008 DTM grid. The 2,154 × 3,072 atlas is about 0.85 m/texel, covers the complete corridor and 73.1% of the atlas rectangle. Five 18 April 2022 clips are eligible to fill gaps and lie within September coverage in this export. It sets the broad ground cover and never appears directly.
 

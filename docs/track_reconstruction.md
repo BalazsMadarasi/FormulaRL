@@ -277,9 +277,16 @@ Wallonie, CC BY 4.0, and the imagery itself is not tracked.
 
 Other circuits use centrelines and widths of the
 [TUM racetrack database](https://github.com/TUMFTM/racetrack-database), LGPL-3.0, and for
-Silverstone positions from [OpenF1](https://openf1.org). Their files, and the track files
-derived from them, stay in the ignored `cache` and `outputs` directories. Check both
-sources' terms before redistributing any of them.
+Silverstone positions from [OpenF1](https://openf1.org),
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), which excludes
+commercial use. Height and crossfall there come from the
+[LIDAR Composite DTM 1 m](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc),
+© Environment Agency copyright and/or database right 2022. All rights reserved. It is under the
+[Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/)
+and was downloaded through [Mapterhorn](https://mapterhorn.com/attribution). Map data are
+© OpenStreetMap contributors, ODbL. These files, and the tracks, laps and viewer exports derived
+from them, stay in ignored directories. A built viewer in `viewer/dist` contains them, so
+publishing it means meeting all of these terms.
 
 ## Source, inventory and coverage
 

@@ -101,7 +101,9 @@ row i+1. The final accepted endpoint can fall after the interpolated finish.
 The longitudinal diagnostic reconstructs numerical controller commands at the
 pre-action state. For policy traces it checks the applied pedal mapping instead.
 
-The [viewer exporter](../scripts/export_spa_viewer.py) builds browser assets
-from the local geometry and a recorded trajectory. The renderer interpolates
+The [viewer exporter](../scripts/export_viewer.py) builds browser assets
+for the circuits of the
+[registry](../configs/circuits.toml) from local geometry and recorded trajectories. The
+[live server](../scripts/live_server.py) sends the same columns while a lap is simulated. The renderer interpolates
 the recorded pose by timestamp. Presentation meshes, terrain corrections and
 scenery never enter contact calculations or policy observations.

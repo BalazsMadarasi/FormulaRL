@@ -372,9 +372,8 @@ plan takes 89.117 s where the measured laps have a median of 85.5 s. With DRS cl
 8.6 km/h too slow on average, mostly in slow and medium corners, as Spa was before its
 crossfall was measured. Missing crossfall is a likely cause but not a tested one, and the
 published widths are not surveyed. An earlier version with an assumed 12 m road gave 86.166 s with a
-car of higher friction, which was closer by accident. The builder can read the
-1 m elevation model of the Environment Agency, but the server refused the download. That
-path has only been tested on synthetic data.
+car of higher friction, which was closer by accident. The table below used this track. A
+later section adds measured height and crossfall.
 
 Three questions are kept apart. Every driver gets a plan computed offline for the circuit,
 so the learned driver generalizes in driving and not in finding the line.
@@ -402,8 +401,7 @@ one corner at Yas Marina, which still stops every lap. Yas Marina served develop
 then on and is no independent evidence. Silverstone and Zandvoort had been seen once, and
 all of these circuits have now been opened.
 
-Learning other circuits had no measurable cost on Spa, and this policy is the current
-driver. The last row is not an independent qualification, because the protocol had been
+Learning other circuits had no measurable cost on Spa. The last row is not an independent qualification, because the protocol had been
 opened for the policy in the middle column. The failed case is the same.
 
 | On Spa | Trained on Spa | Seven circuits, mirrored |
@@ -415,9 +413,82 @@ opened for the policy in the middle column. The failed case is the same.
 | Cases of the opened v2 protocol | 39/40 | 39/40 |
 | Lost to the median qualifying lap (s) | 2.04 | 1.99 |
 
-Training needs a certified plan. Montreal, Monza, Suzuka and Spielberg fail the corridor
-check of the builder. Budapest, Catalunya, Shanghai, Mexico City, Norisring and
-Oschersleben fail in the planner. No check was relaxed for them.
+Training needs a certified plan. The builder now tries less smoothing where a narrow road
+leaves its reference curve, and the planner starts from a linear program where its first
+corridor was empty. That adds Montreal, Spielberg, Budapest, Catalunya, Mexico City and
+Oschersleben. Monza, Suzuka, Shanghai and Norisring remain unsupported. No check was relaxed.
+
+### Twelve training circuits
+
+At the failing corner of Yas Marina the policy asked for a third of the steering of its
+teacher, although no single input was out of range. That pointed to combinations it had
+never seen. The next policy trained on twelve circuits, 64 cars on each: the seven above,
+Zandvoort and the four that had been fresh. Silverstone and Yas Marina stayed development
+circuits. Eight new ones were sealed. Monza and Shanghai turned out to be unsupported, and
+the other six were opened once, after this policy was chosen. The start seed had been used
+on the development circuits. All six are now development circuits as well.
+
+| Completed, of 64 laps and 512 sections | Twelve circuits | Seven circuits | Controller |
+| --- | ---: | ---: | ---: |
+| Yas Marina (development) | 64, 512 | 0, 448 | 64, 508 |
+| Silverstone (development) | 64, 512 | 64, 512 | 64, 512 |
+| Montreal (sealed) | 64, 510 | 0, 406 | 63, 505 |
+| Spielberg (sealed) | 64, 512 | 64, 512 | 0, 457 |
+| Budapest (sealed) | 64, 510 | 64, 511 | 64, 512 |
+| Catalunya (sealed) | 64, 512 | 64, 509 | 64, 512 |
+| Mexico City (sealed) | 0, 411 | 0, 450 | 0, 449 |
+| Oschersleben (sealed) | 64, 512 | 64, 512 | 64, 512 |
+| **All sealed laps** | **320/384** | 256/384 | 255/384 |
+
+The viewer and the live simulation offer this policy, the one trained on seven circuits and
+the Spa specialist. All three checkpoints are kept.
+
+It costs a little elsewhere. The median lap at Silverstone is 89.930 s instead of 89.365 s.
+On Spa it laps in 102.763 s and completes all 64 recovery starts, but 25 of 26 development
+cases (one misses by 1 mm), 9/10 laps at 94% grip and all but 9 of 2,048 random starts,
+where the earlier policy failed 0, 0 and 6.
+
+At Mexico City every driver fails. The plan asked for an 11.6 m radius, more lock than the car
+has left once it understeers, because the planner had no steering limit. It now keeps
+0.12 rad in reserve, a radius of about 15 m, and lap times barely change. With new plans the
+controller completes 62/64 laps at Mexico City but only 43 at Montreal, still none at
+Spielberg, and the policy still none at Mexico City. These runs came after the opening and are
+development. The controller's trim solver also stalls in hairpins. Interpolating over
+stalled points helped Spielberg and Montreal and broke Mexico City, so it was dropped.
+
+## Silverstone with measured height
+
+Silverstone now takes height and crossfall from the 1 m LiDAR model of the Environment
+Agency. It agrees with the height of the telemetry to a standard deviation of 0.08 m. The
+median crossfall is 1%. The plan falls from 89.117 s to 88.743 s, so missing crossfall was a
+cause of the gap to the measured 85.47 s, but a small one. The rest has not been broken down.
+The published widths and the missing kerbs are candidates.
+
+## Driving for the grip that is there
+
+The [adaptive driver](../formularl/adaptive_driver.py) solves speed profiles for several
+grips on one line and estimates the grip from how the car responds. It starts from the 97%
+plan, which the fixed controller cannot drive on a poorer road. Spa, 24 full laps from
+random starts, mean times:
+
+| Grip, not told to the driver | Adaptive, 97% plan | Fixed controller, 95% plan |
+| --- | ---: | ---: |
+| 100% | 24/24, 102.520 s | 24/24, 103.102 s |
+| 94% | 24/24, 106.138 s | 24/24, **104.430 s** |
+| 85% | 17/24 | 0/24 |
+
+The fixed controller is faster at 94% because its reserve just covers that loss. On the 97%
+plan it completes 5 of these 24 laps. A flying lap takes the adaptive driver 102.203 s on Spa
+and 88.273 s at Silverstone, where the fixed controller needs 88.857 s on its 95% plan.
+Straights reveal no grip, so a first corner on a very poor road can still be too fast: from
+the timing line at Spa with 88% grip it leaves the road at La Source.
+
+It also looks 2.5 s ahead when it is too fast and changes its braking or steering if it would
+leave the road. On the 95% plan with 1,024 starts at 1.05 to 1.6 times the planned speed,
+failures fell from 180 to 153. It saved 30 and lost 3. A slower setting saved more, but could
+not keep up with real time. Half of these starts had been used to compare settings. The estimate trusts the vehicle model. With 10% less downforce than
+modelled it settled near 95% grip and completed 94/96 sections, against 92/96 for a driver
+that assumes full grip. No state noise was tested. All of these are development runs on Spa.
 
 ## What the simulator supports
 
