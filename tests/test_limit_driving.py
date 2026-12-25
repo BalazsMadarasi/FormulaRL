@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.interpolate import CubicSpline
 
-from formularl import adaptive_driver
+from formularl import adaptive_driver, racing
 from formularl.adaptive_driver import AdaptiveDriver
 from formularl.batch_env import OUTCOMES, BatchDynamics, BatchSpaEnv
 from formularl.driving_env import SPA_PLAN_OBSERVATION_FIELDS, FormulaDrivingEnv
@@ -678,3 +678,59 @@ def test_mirror_map_matches_a_reflected_circuit(tmp_path):
     order, signs = mirror_map()
     np.testing.assert_allclose(cars[0][:, order] * signs, cars[1], atol=2e-3)
     np.testing.assert_array_equal(order[order], np.arange(len(order)))
+
+
+def test_wake_and_contact_follow_the_position_of_the_rival():
+    drag, downforce = racing.wake(np.array([5.3, 10.0, 20.0, 10.0, -8.0]), np.zeros(5))
+    assert drag[0] == pytest.approx(0.79)
+    np.testing.assert_allclose(downforce[1:3], (0.85, 0.95), atol=0.002)
+    assert drag[4] == downforce[4] == 1
+    assert racing.wake(np.array([10.0]), np.array([4.0]))[0][0] > 0.99
+    car = np.zeros((3, 1))
+    for pose, hit in (
+        ((5.5, 0.0, 0.0), True),
+        ((5.7, 0.0, 0.0), False),
+        ((0.0, 1.9, 0.0), True),
+        ((0.0, 2.1, 0.0), False),
+        # Turned across, the car reaches further sideways and less far ahead.
+        ((0.0, 3.7, pi / 2), True),
+        ((3.9, 0.0, pi / 2), False),
+    ):
+        assert racing.touching(car, np.array(pose)[:, None])[0] == hit
+        assert racing.touching(np.array(pose)[:, None], car)[0] == hit
+
+
+def _race(track, plan, races, looks=True):
+    """Races behind slower cars: every state, and which cars touched."""
+    env, cars = FormulaDrivingEnv(track), 2 * races
+    race = racing.Race(track, env.parameters, env.road, cars, plan=plan)
+    race.reset()
+    station = np.repeat(np.arange(races) * track.length_m / 4, 2)
+    station = station + np.tile((15, 0), races)
+    offset, course, squared = (
+        np.interp(station, plan.station, v)
+        for v in (plan.offset, plan.heading, plan.speed_squared)
+    )
+    _, _, x, y, *_ = race.dynamics.centerline(station)
+    heading = np.angle(np.exp(1j * (course - np.arctan2(y, x))))
+    race.place(np.arange(cars), station, offset, heading, 0.85 * np.sqrt(squared))
+    race.goal[:] = 10 * track.length_m
+    driver = racing.RaceDriver(race.dynamics, plan)
+    driver.reset(cars, np.tile((0.8, 1.0), races))
+    if not looks:
+        driver._decide = lambda state, point: None
+    states, touched = [], np.zeros(cars, dtype=bool)
+    for _ in range(160):
+        _, outcome, _ = race.advance(driver.act(race.state, race.point))
+        touched |= race.contact()
+        assert not (looks and outcome.any())
+        states.append(race.state)
+    return np.array(states), touched
+
+
+def test_race_driver_does_not_run_into_a_slower_car(track, plan):
+    states, touched = _race(track, plan, 4)
+    assert not touched.any()
+    assert _race(track, plan, 4, looks=False)[1].any()
+    # Equal starts repeat exactly, whatever other races run at the same time.
+    np.testing.assert_array_equal(_race(track, plan, 1)[0], states[:, :, :2])
