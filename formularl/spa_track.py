@@ -110,6 +110,9 @@ class SpaTrack:
         self.historical_bank = historical_bank or bool(manifest.get("measured_surface"))
         # Opening and closing stations. Without zones the wing stays closed.
         self.drs_zones: tuple[tuple[float, float], ...] = ()
+        # Stretches with other grip than the road: start, stop and share of its grip.
+        # Assumed conditions for robustness studies. Drivers are not told.
+        self.grip_patches: tuple[tuple[float, float, float], ...] = ()
         # Measured kerbs beyond the white lines, in frozen reference stations.
         self.kerbs: list[dict] = manifest.get("kerbs", [])
         # Grip of a kerb relative to asphalt. No measurement exists, so dry paint
@@ -375,6 +378,16 @@ class SpaTrack:
             ],
             axis=0,
         )
+
+    def grip_at(self, station_m):
+        """Share of the road's grip at one station or an array of them."""
+        share = np.ones_like(station_m, dtype=float)
+        for start, stop, factor in self.grip_patches:
+            inside = np.mod(station_m - start, self.length_m) < (
+                (stop - start) % self.length_m
+            )
+            share = np.where(inside, share * factor, share)
+        return share
 
     def lookahead_curvatures(
         self, station_m: float, distances_m: tuple[float, ...]

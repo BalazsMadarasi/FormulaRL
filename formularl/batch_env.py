@@ -7,6 +7,7 @@ the reference implementation for evaluation. Tests compare the two directly.
 """
 
 from collections.abc import Sequence
+from copy import copy
 from dataclasses import replace
 from typing import Any, NamedTuple
 
@@ -76,6 +77,20 @@ class RoadPoint(NamedTuple):
         )
 
 
+def merge(which: Array, new: RoadPoint, old: RoadPoint) -> RoadPoint:
+    """``new`` for some cars and ``old`` for the others."""
+    return RoadPoint(
+        *(
+            tuple(
+                np.where(which, a, b) for a, b in zip(new_part, old_part, strict=True)
+            )
+            if type(new_part) is tuple
+            else np.where(which, new_part, old_part)
+            for new_part, old_part in zip(new, old, strict=True)
+        )
+    )
+
+
 class Forces(NamedTuple):
     front_utilization: Array
     rear_utilization: Array
@@ -87,6 +102,12 @@ class Forces(NamedTuple):
 class BatchDynamics:
     """Array counterpart of the varying-road bicycle and its Spa surface."""
 
+    # Grip relative to ``road``, one number or one per car.
+    share: Array | float = 1.0
+    # Drag and downforce relative to free air, for a car in the wake of another.
+    drag: Array | float = 1.0
+    downforce: Array | float = 1.0
+
     def __init__(self, track: SpaTrack, parameters: VehicleParameters, road: RoadPlane):
         self.track, self.parameters, self.road = track, parameters, road
         self.length_m = track.length_m
@@ -97,6 +118,12 @@ class BatchDynamics:
         self._bank = (
             np.asarray(track._profiles)[:, 2] if track.historical_bank else None
         )
+
+    def with_share(self, share: Array | float) -> "BatchDynamics":
+        """The same car and road with other grip."""
+        other = copy(self)
+        other.share = share
+        return other
 
     @property
     def banked(self) -> bool:
@@ -209,7 +236,8 @@ class BatchDynamics:
     def _peak(self, tyre, load: Array) -> Array:
         relative = np.maximum(load, 0.0) / tyre.reference_load_n
         return (
-            self.road.grip
+            self.share
+            * self.road.grip
             * tyre.friction_coefficient
             * tyre.reference_load_n
             * relative ** (1 - tyre.load_sensitivity)
@@ -230,6 +258,8 @@ class BatchDynamics:
             np.where(wing, getattr(p.aero_open, name), getattr(p.aero_closed, name))
             for name in ("drag_area_m2", "downforce_area_m2", "front_fraction")
         )
+        drag_area = drag_area * self.drag
+        downforce_area = downforce_area * self.downforce
         g = STANDARD_GRAVITY_M_S2
         heading, u, v, r, steer = state[2:7]
         zx, zy, zxx, zxy, zyy = height[:5]
@@ -323,7 +353,7 @@ class BatchDynamics:
         fy = sn * front_fx + cs * front_fy + rear_fy
         # Unresolved cars are rare. The scalar solver decides contact loss there.
         for i in np.flatnonzero(~valid & np.isfinite(total) & (total > 0)):
-            factor = float(np.broadcast_to(kerb_factor, total.shape)[i])
+            factor = float(np.broadcast_to(kerb_factor * self.share, total.shape)[i])
             exact = contact_forces(
                 p,
                 replace(self.road, grip=self.road.grip * factor),
@@ -411,7 +441,11 @@ class BatchDynamics:
                 )
             )
             start = (last[0][:, split], Forces(*(v[split] for v in last[1])))
-            end2, local2, last2, valid2 = self._rk4(
+            some = copy(self)
+            for name in ("share", "drag", "downforce"):
+                if np.ndim(value := getattr(self, name)):
+                    setattr(some, name, value[split])
+            end2, local2, last2, valid2 = some._rk4(
                 end[:, split],
                 pedal[split],
                 part,
@@ -479,6 +513,10 @@ class BatchSpaEnv(VecEnv):
         self.steps = np.zeros(count, dtype=np.int64)
         self.elapsed = np.zeros(count)
         self.returns = np.zeros(count)
+        # Grip of every car's road relative to ``dynamics.road``. Drivers are not told.
+        self.grip = np.ones(count)
+        # Grip along the road for all cars at their stations.
+        self.grip_at = track.grip_at
         # Speed sum and peak, lateral square sum and peak, axle utilization peaks.
         self.metrics = np.zeros((6, count))
         self.point: RoadPoint | None = None
@@ -547,7 +585,15 @@ class BatchSpaEnv(VecEnv):
     def keep(self, cars: Array) -> None:
         """Drop retired cars from a finite rollout without resets."""
         self.num_envs = int(np.count_nonzero(cars))
-        for name in ("start", "goal", "progress", "steps", "elapsed", "returns"):
+        for name in (
+            "start",
+            "goal",
+            "progress",
+            "steps",
+            "elapsed",
+            "returns",
+            "grip",
+        ):
             setattr(self, name, getattr(self, name)[cars])
         self.state, self.metrics = self.state[:, cars], self.metrics[:, cars]
         self.point = RoadPoint(
@@ -651,12 +697,17 @@ class BatchSpaEnv(VecEnv):
             ]
         return columns
 
+    def world(self) -> BatchDynamics:
+        """The true physics of every car during the next decision."""
+        return self.dynamics.with_share(self.grip * self.grip_at(self.point.station))
+
     def advance(self, actions: Array) -> tuple[Array, Array, Array]:
         """Apply one 50 ms decision without resets. Return reward, outcome and finish time."""
         action = np.asarray(actions, dtype=np.float64).T
         target = action[0] * self.parameters.max_steering_angle_rad
         pedal = action[1]
-        wing = self.dynamics.wing_open(self.point.station, pedal)
+        world = self.world()
+        wing = world.wing_open(self.point.station, pedal)
         outcome = np.zeros(self.num_envs, dtype=np.int64)
         finish = np.full(self.num_envs, np.nan)
         begin = self.progress.copy()
@@ -667,7 +718,7 @@ class BatchSpaEnv(VecEnv):
         with np.errstate(all="ignore"):
             for _ in range(SUBSTEPS):
                 live = outcome == RUNNING
-                end, point, last, valid = self.dynamics.step(
+                end, point, last, valid = world.step(
                     self.state, pedal, target, self.point, wing, first=first
                 )
                 failed = live & ~(valid & np.isfinite(end).all(axis=0))
@@ -729,14 +780,7 @@ class BatchSpaEnv(VecEnv):
             self.state, self.point = end, point
             return
         self.state = np.where(moved, end, self.state)
-        self.point = RoadPoint(
-            *(
-                tuple(np.where(moved, a, b) for a, b in zip(new, old, strict=True))
-                if type(new) is tuple
-                else np.where(moved, new, old)
-                for new, old in zip(point, self.point, strict=True)
-            )
-        )
+        self.point = merge(moved, point, self.point)
 
     def step_async(self, actions: Array) -> None:
         self._actions = np.clip(actions, -1.0, 1.0)

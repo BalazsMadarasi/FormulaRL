@@ -122,6 +122,8 @@ def plan(track, tmp_path_factory):
 
 
 def test_vectorized_transitions_match_the_scalar_environment(track, plan):
+    track = copy(track)
+    track.grip_patches = ((50.0, 330.0, 0.8), (0.9 * track.length_m, 20.0, 0.7))
     scalar = FormulaDrivingEnv(track, racing_plan=plan, reward_mode="progress-v1")
     rng = np.random.default_rng(5)
     count, section = 8, 250.0
@@ -184,6 +186,29 @@ def test_vectorized_transitions_match_the_scalar_environment(track, plan):
         reached.add(info["outcome"])
     # The noise sweep must exercise both successful and failed terminations.
     assert "section_complete" in reached and len(reached) > 1
+
+
+def test_grip_patches_act_on_the_car_and_stay_hidden(track, plan):
+    env = FormulaDrivingEnv(track, racing_plan=plan)
+    fast = np.sqrt(np.interp(100.0, plan.station, plan.speed_squared))
+    states, points = [], []
+    for patches in ((), ((50.0, 330.0, 0.6),)):
+        slippery = copy(track)
+        slippery.grip_patches = patches
+        batch = BatchSpaEnv(slippery, env.parameters, env.road, 2, plan=plan)
+        batch.grip[1] = 0.6
+        batch.place(
+            np.arange(2), np.full(2, 100.0), *np.zeros((2, 2)), np.full(2, fast)
+        )
+        points.append(batch.point.height)
+        batch.advance(np.tile((0.6, 0.0), (2, 1)))
+        states.append(batch.state)
+        assert batch.dynamics.share == 1
+    np.testing.assert_array_equal(points[0], points[1])
+    dry, patched = states
+    # A patch and a car on a poor road are the same thing.
+    np.testing.assert_allclose(patched[:, 0], dry[:, 1], atol=1e-12)
+    assert abs(patched[5, 0]) < 0.9 * abs(dry[5, 0])
 
 
 def test_wing_opens_only_in_zones_and_closes_for_braking(track, plan):

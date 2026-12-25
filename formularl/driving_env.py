@@ -538,6 +538,11 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             and self.track.in_drs_zone(self._position.frame.station_m)
         ):
             control = replace(control, drs_open=True)
+        road = self.road
+        if getattr(self.track, "grip_patches", ()):
+            # Like the wing, the road under the car is constant over one decision.
+            share = float(self.track.grip_at(self._position.frame.station_m))
+            road = replace(road, grip=road.grip * share)
         # A partial integration that raises cannot be resumed as a valid transition.
         self._active = False
         start_time, start_progress = self._elapsed_s, self._progress_m
@@ -558,13 +563,13 @@ class FormulaDrivingEnv(gym.Env[NDArray[np.float32], NDArray[np.float32]]):
             self._stage_pose = None
             if self._surface_track is None:
                 result = self.model.step(
-                    prev_state, control, self.road, dt=dt, diagnostics=True
+                    prev_state, control, road, dt=dt, diagnostics=True
                 )
             else:
                 result = self.model.step(
                     prev_state,
                     control,
-                    self.road,
+                    road,
                     dt=dt,
                     diagnostics=True,
                     surface_at=self._road_at,
